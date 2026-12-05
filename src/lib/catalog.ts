@@ -7,9 +7,9 @@
  *   1. add it here, 2. render it in src/components/card/*, 3. nothing else —
  *   the generator prompt is built from these arrays automatically.
  *
- * Colour rule for the whole product: no generic primaries/secondaries
- * (plain blue, green, orange, yellow, red, purple). Use refined, desaturated,
- * material-inspired tones — champagne, pearl, oxblood, sage-grey, ink, smoke.
+ * Cards may use ANY colour — bright, saturated, brand colours, anything the
+ * user or their brand calls for. (The restrained "no generic colours" rule
+ * applies only to the app's own UI chrome, not to card designs.)
  */
 
 /* ------------------------------- Formats ------------------------------ */
@@ -75,6 +75,18 @@ export const EFFECTS = [
   { id: "starfield", label: "Starfield", description: "Sparse twinkling points of light on deep black.", animated: true, printable: true },
   { id: "bokeh", label: "Bokeh", description: "Out-of-focus soft light circles.", animated: true, printable: true },
   { id: "image", label: "Photo / Image", description: "Uses the uploaded or reference image as the full background with a legibility scrim.", animated: false, printable: true },
+  // Premium, product-inspired materials
+  { id: "titanium", label: "Titanium", description: "Fine-grain brushed titanium with a soft cool sheen that slides as the card tilts. Like a premium phone frame.", animated: true, printable: true },
+  { id: "anodized", label: "Anodized Aluminium", description: "Bead-blasted satin aluminium in a palette tone with a faint vertical light gradient. Like a laptop lid.", animated: false, printable: true },
+  { id: "ceramic", label: "Ceramic", description: "Deep glossy ceramic with a soft studio reflection band. Clean, dense, expensive.", animated: false, printable: true },
+  { id: "sapphire", label: "Sapphire Crystal", description: "Clear crystal slab with depth: layered refraction, bevel highlights and subtle internal caustics.", animated: true, printable: false },
+  { id: "pearl", label: "Pearl", description: "Soft nacre iridescence — barely-there shifting pastel sheen on a pale or smoky base.", animated: true, printable: true },
+  { id: "silk", label: "Silk", description: "Slow flowing satin folds catching light. Fashion, hospitality, beauty.", animated: true, printable: true },
+  { id: "prism", label: "Prism", description: "Thin dispersed light spectrum refracting along an edge, moving with tilt. Restrained, not rainbow-loud.", animated: true, printable: false },
+  { id: "spotlight", label: "Spotlight", description: "Dark card where a soft light pool follows the pointer, revealing texture beneath.", animated: true, printable: true },
+  { id: "liquid-metal", label: "Liquid Metal", description: "Slowly morphing polished chrome surface reflecting the palette tones.", animated: true, printable: false },
+  { id: "frosted-layers", label: "Frosted Layers", description: "Stacked frosted-glass panes at different depths with parallax as the card tilts.", animated: true, printable: true },
+  { id: "halo", label: "Halo", description: "A soft ring of light glowing from behind the logo or monogram, like a product reveal.", animated: true, printable: true },
 ] as const satisfies readonly EffectDef[];
 
 /* ------------------------------ Typography ---------------------------- */
@@ -162,6 +174,9 @@ export const ANIMATIONS = [
   { id: "reveal", label: "Reveal", description: "Content fades and rises in when the card is first shown." },
   { id: "breathe", label: "Breathe", description: "Background glow slowly brightens and dims." },
   { id: "flip", label: "Flip", description: "Tap/click flips the card to show its back." },
+  { id: "parallax", label: "Depth Parallax", description: "Tilt plus layered depth: background, artwork and text move at different depths like a product render." },
+  { id: "magnetic", label: "Magnetic", description: "Card leans and drifts slightly toward the pointer with a soft spring, light follows." },
+  { id: "unveil", label: "Unveil", description: "On first view a light sweep reveals the card from darkness, like a keynote product reveal." },
 ] as const;
 
 /* -------------------------------- Finishes ---------------------------- */
@@ -172,6 +187,9 @@ export const FINISHES = [
   { id: "foil", label: "Foil", description: "Metallic accent foil on the name / logo (uses palette.accent)." },
   { id: "emboss", label: "Emboss", description: "Raised, debossed-looking text with soft inner shadow." },
   { id: "glass-edge", label: "Glass Edge", description: "Bright hairline rim like a glass slab." },
+  { id: "soft-touch", label: "Soft Touch", description: "Velvety ultra-matte surface with deep blacks and a faint powdery highlight." },
+  { id: "spot-gloss", label: "Spot Gloss", description: "Matte card where only the name/logo is glossy and catches the light on tilt." },
+  { id: "chamfer", label: "Diamond Chamfer", description: "Polished bevelled edge that glints along the rim as the card moves, like a precision-cut device edge." },
 ] as const;
 
 /* -------------------------------- Palettes ---------------------------- */
@@ -188,7 +206,7 @@ export interface PaletteDef {
   accent2: string;
 }
 
-/** Curated, non-generic palettes. The LLM may also derive brand colours. */
+/** Curated starter palettes. Cards are NOT limited to these — the LLM may use any colours (brand colours, vivid, pastel…). */
 export const PALETTES = [
   { id: "obsidian-champagne", label: "Obsidian & Champagne", mood: "luxury, finance, law", background: "#0b0b0d", surface: "#1a1917", ink: "#f4efe6", muted: "#a39e94", accent: "#d8c3a0", accent2: "#8c7a5b" },
   { id: "graphite-pearl", label: "Graphite Pearl", mood: "tech, minimal, product", background: "#141416", surface: "#24242a", ink: "#f2f2f4", muted: "#9a9aa3", accent: "#e6e2f0", accent2: "#a9a3bd" },

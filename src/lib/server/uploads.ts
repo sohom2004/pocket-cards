@@ -1,0 +1,98 @@
+/**
+ * Image uploads: validation by magic bytes, SVG sanitisation, storage in data/uploads.
+ */
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { looksMalicious, sanitizeSvg, decodeEntities } from "../generator/sanitize";
+import { mutate, nowIso, readDb, uploadsDir } from "./db";
+import { badRequest } from "./http";
+import { newId } from "./ids";
+
+export const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
+export const UPLOAD_ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
+
+type Kind = { mime: string; ext: string };
+
+export function sniffImage(buf: Uint8Array): Kind | null {
+  const b = buf;
+  if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a) {
+    return { mime: "image/png", ext: "png" };
+  }
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return { mime: "image/jpeg", ext: "jpg" };
+  if (
+    b.length >= 12 &&
+    b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+    b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50
+  ) {
+    return { mime: "image/webp", ext: "webp" };
+  }
+  // SVG: text whose first element is <svg (after BOM, xml decl, comments, doctype).
+  const head = new TextDecoder("utf-8", { fatal: false }).decode(b.subarray(0, 2048)).replace(/^﻿/, "");
+  const stripped = head.replace(/^\s*(<\?xml[\s\S]*?\?>\s*)?(<!--[\s\S]*?-->\s*|<!doctype[^>[]*>\s*)*/i, "");
+  if (/^<svg[\s>]/i.test(stripped)) return { mime: "image/svg+xml", ext: "svg" };
+  return null;
+}
+
+const ROOT_ATTRS = ["viewBox", "width", "height", "preserveAspectRatio", "fill"];
+
+/** Rebuild an uploaded SVG document from sanitised parts. Throws 400 on unsafe/empty input. */
+export function sanitizeUploadedSvg(text: string): string {
+  if (looksMalicious(text)) throw badRequest("unsafe_svg", "SVG contains scripts, event handlers or external references");
+  const open = text.match(/<svg\b([^>]*)>/i);
+  if (!open) throw badRequest("invalid_image");
+  const attrs: string[] = [];
+  for (const name of ROOT_ATTRS) {
+    const m = open[1].match(new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i"));
+    const v = m ? decodeEntities(m[1] ?? m[2] ?? "") : "";
+    if (v && /^[\w\s.,%#-]+$/.test(v)) attrs.push(`${name}="${v}"`);
+  }
+  const start = (open.index ?? 0) + open[0].length;
+  const end = text.toLowerCase().lastIndexOf("</svg>");
+  const inner = sanitizeSvg(text.slice(start, end > start ? end : undefined), { maxLength: 3_000_000, maxElements: 20000 });
+  if (!inner) throw badRequest("invalid_image", "SVG has no drawable content after sanitising");
+  return `<svg xmlns="http://www.w3.org/2000/svg" ${attrs.join(" ")}>${inner}</svg>`;
+}
+
+export async function saveUpload(ownerId: string, file: File): Promise<{ id: string; url: string }> {
+  if (file.size > MAX_UPLOAD_BYTES) throw badRequest("file_too_large", "Max 4 MB");
+  if (file.size === 0) throw badRequest("empty_file");
+  let data: Buffer = Buffer.from(await file.arrayBuffer());
+  const kind = sniffImage(data);
+  if (!kind) throw badRequest("unsupported_type", "PNG, JPG, WebP or SVG only");
+  if (kind.ext === "svg") data = Buffer.from(sanitizeUploadedSvg(data.toString("utf8")), "utf8");
+  const id = newId();
+  await fs.mkdir(uploadsDir(), { recursive: true });
+  await fs.writeFile(path.join(uploadsDir(), `${id}.${kind.ext}`), data);
+  await mutate((db) => {
+    db.uploads.push({
+      id,
+      ownerId,
+      mime: kind.mime,
+      ext: kind.ext,
+      size: data.length,
+      originalName: file.name ? file.name.slice(0, 200) : undefined,
+      createdAt: nowIso(),
+    });
+  });
+  return { id, url: `/api/files/${id}` };
+}
+
+export async function getUploadMeta(id: string) {
+  if (!UPLOAD_ID_RE.test(id)) return null;
+  const db = await readDb();
+  return db.uploads.find((u) => u.id === id) ?? null;
+}
+
+export function uploadPath(meta: { id: string; ext: string }): string {
+  return path.join(uploadsDir(), `${meta.id}.${meta.ext}`);
+}
+
+export async function readUpload(id: string): Promise<{ data: Buffer; mime: string } | null> {
+  const meta = await getUploadMeta(id);
+  if (!meta) return null;
+  try {
+    return { data: await fs.readFile(uploadPath(meta)), mime: meta.mime };
+  } catch {
+    return null;
+  }
+}

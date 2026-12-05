@@ -1,0 +1,177 @@
+/**
+ * Local JSON document store at `data/db.json`.
+ *
+ * - In-memory cache on globalThis (survives dev HMR, one copy per process).
+ * - All writes go through `mutate()`, serialised by an in-process promise queue.
+ * - Writes are atomic: tmp file + rename (with Windows EPERM/EBUSY retry and copy fallback).
+ *
+ * Swappable for a real database later: keep callers on readDb()/mutate().
+ */
+import { randomBytes } from "node:crypto";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import type { Card, HolderEntry, PublicUser, PublishedDesign } from "../types";
+
+export interface LlmOverride {
+  baseUrl?: string;
+  model?: string;
+  apiKey?: string;
+  vision?: boolean;
+}
+
+export interface UserRecord extends PublicUser {
+  passwordHash: string;
+  llm?: LlmOverride;
+}
+
+export interface SessionRecord {
+  /** sha256(token) — the raw token only lives in the cookie. */
+  tokenHash: string;
+  userId: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface UploadRecord {
+  id: string;
+  ownerId: string;
+  mime: string;
+  ext: string;
+  size: number;
+  originalName?: string;
+  createdAt: string;
+}
+
+/** Stored without the denormalised `author`; it's resolved on read. */
+export type PublishedDesignRecord = Omit<PublishedDesign, "author">;
+
+export interface DbShape {
+  version: 1;
+  users: UserRecord[];
+  sessions: SessionRecord[];
+  cards: Card[];
+  /** userId → entries */
+  holders: Record<string, HolderEntry[]>;
+  publishedDesigns: PublishedDesignRecord[];
+  uploads: UploadRecord[];
+}
+
+const empty = (): DbShape => ({
+  version: 1,
+  users: [],
+  sessions: [],
+  cards: [],
+  holders: {},
+  publishedDesigns: [],
+  uploads: [],
+});
+
+/** Data directory. Override with POCKET_CARDS_DATA_DIR (tests). */
+export function dataDir(): string {
+  return process.env.POCKET_CARDS_DATA_DIR ?? path.join(process.cwd(), "data");
+}
+export const dbFile = () => path.join(dataDir(), "db.json");
+export const uploadsDir = () => path.join(dataDir(), "uploads");
+
+interface Store {
+  file: string;
+  data: DbShape | null;
+  loading: Promise<DbShape> | null;
+  queue: Promise<unknown>;
+}
+
+const g = globalThis as typeof globalThis & { __pocketCardsStore?: Store };
+
+function store(): Store {
+  const file = dbFile();
+  if (!g.__pocketCardsStore || g.__pocketCardsStore.file !== file) {
+    g.__pocketCardsStore = { file, data: null, loading: null, queue: Promise.resolve() };
+  }
+  return g.__pocketCardsStore;
+}
+
+async function load(s: Store): Promise<DbShape> {
+  if (s.data) return s.data;
+  if (!s.loading) {
+    s.loading = (async () => {
+      try {
+        const raw = await fs.readFile(s.file, "utf8");
+        const parsed = JSON.parse(raw) as Partial<DbShape>;
+        s.data = { ...empty(), ...parsed, version: 1 };
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT") {
+          // Corrupt file: keep a copy for inspection, start fresh rather than crash.
+          if (e instanceof SyntaxError) {
+            await fs.copyFile(s.file, `${s.file}.corrupt-${Date.now()}`).catch(() => {});
+          } else {
+            throw e;
+          }
+        }
+        s.data = empty();
+      }
+      return s.data;
+    })().finally(() => {
+      s.loading = null;
+    });
+  }
+  return s.loading;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function atomicWrite(file: string, contents: string): Promise<void> {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  await fs.writeFile(tmp, contents, "utf8");
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      await fs.rename(tmp, file);
+      return;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES") {
+        await fs.unlink(tmp).catch(() => {});
+        throw e;
+      }
+      await sleep(15 * (attempt + 1));
+    }
+  }
+  // Windows fallback (AV / indexer / OneDrive holding the file): copy over, then drop tmp.
+  try {
+    await fs.copyFile(tmp, file);
+  } finally {
+    await fs.unlink(tmp).catch(() => {});
+  }
+}
+
+/** Read the current state. Treat the result as read-only; use mutate() to change it. */
+export async function readDb(): Promise<Readonly<DbShape>> {
+  return load(store());
+}
+
+/**
+ * Apply a change atomically. `fn` receives a draft copy; if it throws, nothing
+ * is persisted. Calls are serialised in order of invocation.
+ */
+export function mutate<T>(fn: (db: DbShape) => T | Promise<T>): Promise<T> {
+  const s = store();
+  const run = async () => {
+    const current = await load(s);
+    const draft = structuredClone(current);
+    const result = await fn(draft);
+    await atomicWrite(s.file, JSON.stringify(draft, null, 2));
+    s.data = draft;
+    return result;
+  };
+  const p = s.queue.then(run, run);
+  s.queue = p.catch(() => {});
+  return p;
+}
+
+/** Test helper: drop the in-memory cache so the next read hits disk. */
+export function __resetDbCache(): void {
+  delete g.__pocketCardsStore;
+}
+
+export const nowIso = () => new Date().toISOString();
