@@ -253,7 +253,7 @@ export default function NewCardPage() {
             <div className="grid gap-5 lg:grid-cols-[1.2fr_1fr]">
               <section className="panel p-5 sm:p-7" aria-labelledby="s3a">
                 <h2 id="s3a" className="text-[20px] font-semibold">Preferences</h2>
-                <p className="text-2 mt-1.5 text-[14.5px]">Leave anything on Auto and we'll decide from your brand.</p>
+                <p className="text-2 mt-1.5 text-[14.5px]">Leave anything on Auto and we&rsquo;ll decide from your brand.</p>
                 <div className="mt-6">
                   <span className="field-label">Format</span>
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Format">
@@ -306,7 +306,7 @@ export default function NewCardPage() {
               )}
               {!generating && error && (
                 <div className="panel max-w-[520px] p-7">
-                  <h2 className="text-[19px] font-semibold">We couldn't generate designs</h2>
+                  <h2 className="text-[19px] font-semibold">We couldn&rsquo;t generate designs</h2>
                   <p className="text-2 mt-2 text-[15px] leading-relaxed">{error}</p>
                   <div className="mt-5 flex gap-2.5"><button type="button" className="btn btn-primary" onClick={generate}>Try Again</button><button type="button" className="btn" onClick={() => setStep(2)}>Back</button></div>
                 </div>

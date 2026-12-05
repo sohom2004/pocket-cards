@@ -103,7 +103,7 @@ export function PrintView() {
   if (error)
     return (
       <main className="mx-auto flex min-h-dvh max-w-[460px] flex-col items-center justify-center px-6 text-center">
-        <h1 className="text-[22px] font-semibold">This card can't be printed</h1>
+        <h1 className="text-[22px] font-semibold">This card can&rsquo;t be printed</h1>
         <p className="text-2 mt-2 text-[15px]">{error}</p>
         <Link href="/cards" className="btn mt-6">Back to My Cards</Link>
       </main>
@@ -129,7 +129,7 @@ export function PrintView() {
         <aside className="no-print panel h-fit p-5 lg:sticky lg:top-[96px]" aria-label="Print options">
           <div className="flex flex-col gap-5">
             <div><span className="field-label">Sides</span><Segmented label="Sides" value={hasBack ? sides : "front"} onChange={setSides} options={hasBack ? [{ value: "front", label: "Front" }, { value: "back", label: "Back" }, { value: "both", label: "Both" }] : [{ value: "front", label: "Front" }]} /></div>
-            <div><span className="field-label">Layout</span><Segmented label="Layout" value={mode} onChange={setMode} options={[{ value: "single", label: "Single Card" }, { value: "sheet", label: "Sheet of 10" }]} /></div>
+            <div><span className="field-label">Layout</span><Segmented label="Layout" value={mode} onChange={setMode} options={[{ value: "single", label: "Single Card" }, { value: "sheet", label: "Full Sheet" }]} /></div>
             {mode === "sheet" && <div><span className="field-label">Paper</span><Segmented label="Paper" value={paper} onChange={setPaper} options={[{ value: "a4", label: "A4" }, { value: "letter", label: "US Letter" }]} /></div>}
             <div className="flex items-center justify-between gap-4"><div><p className="text-[14.5px] font-medium">Crop marks</p><p className="text-3 text-[12.5px]">Thin guides showing where to cut.</p></div><Switch label="Crop marks" checked={marks} onChange={setMarks} /></div>
             <div className="flex items-center justify-between gap-4"><div><p className="text-[14.5px] font-medium">Bleed, {BLEED} mm</p><p className="text-3 text-[12.5px]">{rect ? "Extends the background past the cut line." : "Not available for shaped cards."}</p></div><Switch label="Bleed" checked={bleed > 0} onChange={setBleedOn} disabled={!rect} /></div>

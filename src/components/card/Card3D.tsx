@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import type { CardSpec } from "@/lib/types";
-import { mix } from "@/lib/client/color";
+import { isDark, luminance, mix } from "@/lib/client/color";
 import { CardRenderer } from "./CardRenderer";
 import { cardAspect } from "./shape";
 
@@ -22,6 +22,20 @@ export interface Card3DProps {
   still?: boolean;
   className?: string;
   style?: CSSProperties;
+}
+
+/** A near-black accent cannot glow on a black canvas: lift it until it carries light. */
+const lit = (hex: string) => {
+  const l = luminance(hex);
+  return l >= 0.2 ? hex : mix(hex, "#ffffff", Math.min(0.5, (0.2 - l) * 3));
+};
+
+/** Bloom colours for a card: its accent, then what its own surface would bounce back. */
+export function glowColors(palette: CardSpec["palette"]): [string, string] {
+  const second = isDark(palette.background)
+    ? (palette.accent2 ?? mix(palette.accent, palette.surface, 0.5))
+    : mix(palette.background, palette.accent, 0.3);
+  return [lit(palette.accent), lit(second)];
 }
 
 const TILT: Record<string, number> = { tilt: 15, parallax: 13, magnetic: 11, none: 6 };
@@ -136,11 +150,8 @@ export function Card3D({ spec, slug, flipped, onFlippedChange, flipOnClick, glow
     }
   };
 
-  const vars = {
-    "--c3d-glow": spec.palette.accent,
-    "--c3d-glow2": spec.palette.accent2 ?? mix(spec.palette.accent, spec.palette.background, 0.5),
-    ...style,
-  } as CSSProperties;
+  const [glow1, glow2] = glowColors(spec.palette);
+  const vars = { "--c3d-glow": glow1, "--c3d-glow2": glow2, ...style } as CSSProperties;
 
   return (
     <div ref={root} className={`c3d ${className}`} style={vars}>

@@ -16,7 +16,11 @@ export function Segmented<T extends string>({ value, onChange, options, label, c
           type="button"
           role="radio"
           aria-checked={o.value === value}
-          onClick={() => onChange(o.value)}
+          onClick={(e) => {
+            onChange(o.value);
+            // keep the chosen segment fully visible when the strip scrolls sideways
+            e.currentTarget.scrollIntoView({ block: "nearest", inline: "center" });
+          }}
           onKeyDown={(e) => {
             const i = options.findIndex((x) => x.value === value);
             if (e.key === "ArrowRight") onChange(options[(i + 1) % options.length].value);

@@ -503,8 +503,19 @@ export function HolderView() {
     }
   }, []);
   useEffect(() => {
-    load();
-  }, [load]);
+    let alive = true;
+    api.holder
+      .get()
+      .then((s) => {
+        if (!alive) return;
+        setState(s);
+        setError(null);
+      })
+      .catch((e) => alive && setError(errorMessage(e)));
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const holders = Math.max(1, state ? Math.ceil(state.capacity / HOLDER_SLOT_SIZE) : (user?.holders ?? 1));
   const pageEntries = useMemo(() => (state ? state.entries.slice(holder * HOLDER_SLOT_SIZE, (holder + 1) * HOLDER_SLOT_SIZE) : []), [state, holder]);
@@ -531,7 +542,7 @@ export function HolderView() {
   if (error && !state)
     return (
       <div className="panel mx-auto mt-10 max-w-[460px] p-8 text-center">
-        <h2 className="text-[20px] font-semibold">Couldn't open your holder</h2>
+        <h2 className="text-[20px] font-semibold">Couldn&rsquo;t open your holder</h2>
         <p className="text-2 mt-2 text-[15px]">{error}</p>
         <button type="button" className="btn mt-5" onClick={load}>Try Again</button>
       </div>

@@ -62,7 +62,12 @@ function Options<T extends string>({ label, items, value, onChange, cols = "grid
 
 function HexField({ label, value, onChange }: { label: string; value: string; onChange: (hex: string) => void }) {
   const [text, setText] = useState(value);
-  useEffect(() => setText(value), [value]);
+  // Follow the committed value (palette preset, colour picker) without an effect.
+  const [seen, setSeen] = useState(value);
+  if (seen !== value) {
+    setSeen(value);
+    setText(value);
+  }
   const commit = (raw: string) => {
     const hex = normalizeHex(raw, "");
     if (hex) onChange(hex);
@@ -194,7 +199,7 @@ export function CardEditor({ id }: { id: string }) {
   if (loadError)
     return (
       <div className="panel mx-auto mt-10 max-w-[460px] p-8 text-center">
-        <h1 className="text-[20px] font-semibold">This card isn't available</h1>
+        <h1 className="text-[20px] font-semibold">This card isn&rsquo;t available</h1>
         <p className="text-2 mt-2 text-[15px]">{loadError}</p>
         <Link href="/cards" className="btn mt-5">Back to My Cards</Link>
       </div>
@@ -221,7 +226,7 @@ export function CardEditor({ id }: { id: string }) {
         <div className="min-w-0 flex-1 basis-[200px]">
           <input className="w-full truncate rounded-lg bg-transparent px-1 py-1 text-[22px] font-semibold tracking-tight outline-none hover:bg-white/5 focus:bg-white/5 sm:text-[26px]" value={name} aria-label="Card name" maxLength={60} onChange={(e) => { setName(e.target.value); if (e.target.value.trim()) queue({ name: e.target.value.trim() }); }} />
           <p className="text-3 flex items-center gap-1.5 px-1 text-[12.5px]" aria-live="polite">
-            {status === "saving" ? <><Spinner className="!size-3 !border-[1.5px]" />Saving…</> : status === "dirty" ? "Unsaved changes" : status === "error" ? <span style={{ color: "var(--color-oxblood-soft)" }}>Couldn't save. Changes will retry on your next edit.</span> : <><IconCheck size={13} className="text-[var(--color-sage)]" />All changes saved</>}
+            {status === "saving" ? <><Spinner className="!size-3 !border-[1.5px]" />Saving…</> : status === "dirty" ? "Unsaved changes" : status === "error" ? <span style={{ color: "var(--color-oxblood-soft)" }}>Couldn&rsquo;t save. Changes will retry on your next edit.</span> : <><IconCheck size={13} className="text-[var(--color-sage)]" />All changes saved</>}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -235,7 +240,7 @@ export function CardEditor({ id }: { id: string }) {
 
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,460px)] lg:gap-10">
         {/* live preview */}
-        <div className="sticky top-2 z-20 -mx-5 px-5 pb-3 pt-1 sm:mx-0 sm:px-0 lg:top-[104px]" style={{ background: "linear-gradient(180deg, rgba(5,5,6,0.96) 78%, transparent)" }}>
+        <div className="editor-preview sticky top-2 z-20 -mx-5 px-5 pb-3 pt-1 sm:mx-0 sm:px-0 lg:top-[104px]">
           <div className="mx-auto w-full max-w-[560px] lg:py-10">
             <CardFit spec={spec} aspect={null} className="h-[min(30dvh,250px)] w-full lg:h-[380px]">
               <Card3D key={`${spec.format}-${spec.orientation}-${spec.animation}`} spec={spec} slug={card.slug} flipped={flipped} onFlippedChange={setFlipped} flipOnClick ambient={false} />
@@ -248,7 +253,7 @@ export function CardEditor({ id }: { id: string }) {
 
         {/* panels */}
         <div className="min-w-0">
-          <div className="-mx-5 mb-4 overflow-x-auto px-5 no-scrollbar sm:mx-0 sm:px-0">
+          <div className="scroll-fade-x -mx-5 mb-4 overflow-x-auto pl-5 no-scrollbar sm:mx-0 sm:pl-0">
             <Segmented label="Editor section" value={tab} onChange={(t) => { setTab(t); if (t === "back") setFlipped(true); else if (tab === "back") setFlipped(false); }} options={TABS} className="!max-w-none" />
           </div>
           <div className="panel p-5 sm:p-6">

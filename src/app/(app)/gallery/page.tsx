@@ -89,7 +89,7 @@ export default function GalleryPage() {
         )}
       </div>
 
-      {error && !designs && <div className="panel mx-auto max-w-[460px] p-8 text-center"><p className="text-[17px] font-semibold">Couldn't load the gallery</p><p className="text-2 mt-1.5 text-[14.5px]">{error}</p></div>}
+      {error && !designs && <div className="panel mx-auto max-w-[460px] p-8 text-center"><p className="text-[17px] font-semibold">Couldn&rsquo;t load the gallery</p><p className="text-2 mt-1.5 text-[14.5px]">{error}</p></div>}
       {!designs && !error && <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">{[0, 1, 2, 3, 4, 5].map((i) => <div key={i} className="skeleton h-[270px] rounded-[22px]" />)}</div>}
 
       {designs && designs.length === 0 && (

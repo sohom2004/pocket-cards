@@ -1,36 +1,111 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Pocket Cards
 
-## Getting Started
+Digital business cards that feel like objects. Design a card (with or without an LLM),
+share it by link or QR, and keep the cards other people share with you in a virtual
+card holder. Web first; the JSON API is plain enough for a mobile client to reuse.
 
-First, run the development server:
+## Features
+
+- **Card generator** — describe your business, paste a website, drop in a logo or a
+  reference image, and pick from three directions. Uses any OpenAI-compatible model, and
+  falls back to a built-in offline designer when no key is configured.
+- **Card renderer** — 11 formats (including round, pill, ticket and custom silhouettes),
+  31 background effects (glass, metal, marble, topographic, holographic and more), 8 layouts,
+  finishes, and pointer-driven 3D tilt with moving light. Cards can be any colour.
+- **Editor** — content, format, layout and type, palette, effect, motion and finish, and
+  the back face (QR, logo, text or pattern), with a live 3D preview and autosave.
+- **Sharing** — a public page per card (`/c/<slug>`), QR as SVG or PNG, and vCard download.
+- **Holder** — a wallet you swipe through; tap a card to open it, add a note, or remove it.
+  Each holder has 10 slots; more holders can be added.
+- **Gallery** — publish a design (your details are replaced with sample content) and let
+  others start from it.
+- **Print** — front, back or both, single card or a full A4 / US Letter sheet, with
+  bleed and crop marks.
+- **Premium** — custom card shapes described in words ("a card shaped like a microchip").
+
+The app chrome is dark only, in the Liquid Glass style, and deliberately has no stock
+hues. Cards themselves have no colour restrictions.
+
+## Run it
+
+Requires Node 20 or newer.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+npm run dev        # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Sign up with any email and password (accounts are local). Other scripts:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+npm run build      # production build
+npm run start      # serve the production build
+npx eslint src     # lint
+npx tsc --noEmit   # type-check
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+`/dev/catalog` shows every format, effect, layout, typography set, finish and animation
+on any palette.
 
-## Learn More
+## LLM configuration
 
-To learn more about Next.js, take a look at the following resources:
+The generator works with no configuration at all: without a key it uses the offline
+heuristic designer. To use a model, copy `.env.example` to `.env.local` and fill it in:
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```bash
+LLM_BASE_URL=https://openrouter.ai/api/v1   # any OpenAI-compatible Chat Completions endpoint
+LLM_API_KEY=
+LLM_MODEL=google/gemini-2.5-flash-lite      # small, cheap models are fine
+LLM_VISION=false                            # true if the model accepts images
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Each user can also set their own endpoint, model and key in **Settings**, which override
+the environment. The prompt is built from the catalog in `src/lib/catalog.ts`, so the
+model only ever picks from ids the renderer supports; anything invalid is normalised, and
+a failed call falls back to the offline designer.
 
-## Deploy on Vercel
+## Premium
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+Premium is a switch in **Settings** for now (`user.premium`); there is no billing yet. It
+unlocks custom-shape designs in the generator.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Data
+
+Everything is stored locally in `data/` (gitignored): `data/db.json` for users, sessions,
+cards, holders and published designs, and `data/uploads/` for images. Set
+`POCKET_CARDS_DATA_DIR` to use another folder. Delete the folder to start fresh.
+
+## Project structure
+
+```
+src/
+  app/
+    (app)/            signed-in pages: holder, cards, cards/new (generator), cards/[id] (editor), gallery, settings
+    c/[slug]/         public card page
+    print/[id]/       print layout
+    dev/catalog/      renderer showcase
+    api/              JSON API (auth, cards, holder, share, generate, uploads, gallery, settings)
+    globals.css       design tokens, glass, and all card renderer CSS
+  components/
+    card/             CardRenderer, Card3D, effects, contours, shape geometry
+    holder/ cards/ public/ print/ landing/ shell/
+  lib/
+    types.ts catalog.ts defaults.ts   shared contract: CardSpec, catalogs, defaults
+    generator/        context extraction, prompt, LLM call, normalisation, offline fallback
+    server/           JSON store, auth, sessions, queries, QR, vCard, uploads
+    client/           typed API helpers, colour utilities
+docs/ARCHITECTURE.md  API reference, ownership and design notes
+```
+
+Built with Next.js 16 (App Router, Cache Components), React 19, Tailwind CSS v4,
+TypeScript, zod, `motion` and `qrcode`.
+
+## Roadmap
+
+- **Mobile app** — a native client on the same JSON API, with wallet-style holder,
+  NFC / QR exchange and device tilt driving the card light.
+- **Purchases** — additional holders and Premium as real purchases; today
+  `POST /api/holder/expand` and the Premium switch are free.
+- **Database** — swap the JSON store for Postgres. All access goes through
+  `src/lib/server/db.ts`, so the API and UI stay as they are.
+- Team cards, analytics on card views, and wallet passes.

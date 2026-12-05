@@ -25,7 +25,7 @@ export default function CardsPage() {
 
       {error && !cards && (
         <div className="panel mx-auto max-w-[460px] p-8 text-center">
-          <p className="text-[17px] font-semibold">Couldn't load your cards</p>
+          <p className="text-[17px] font-semibold">Couldn&rsquo;t load your cards</p>
           <p className="text-2 mt-1.5 text-[14.5px]">{error}</p>
           <button type="button" className="btn mt-5" onClick={load}>Try Again</button>
         </div>

@@ -1,21 +1,21 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import type { Card } from "@/lib/types";
 import { api, errorMessage } from "@/lib/client/api";
 import { useToast } from "@/components/providers";
 import { Field, Sheet, Spinner } from "@/components/ui";
 import { IconCheck, IconCopy, IconDownload, IconShare } from "@/components/icons";
 
+const subscribeNever = () => () => {};
+
 export function ShareSheet({ card, open, onClose }: { card: Card; open: boolean; onClose: () => void }) {
   const toast = useToast();
-  const [url, setUrl] = useState(`/c/${card.slug}`);
+  // Browser-only facts, read without an effect: the server snapshot keeps hydration stable.
+  const origin = useSyncExternalStore(subscribeNever, () => window.location.origin, () => "");
+  const canShare = useSyncExternalStore(subscribeNever, () => typeof navigator.share === "function", () => false);
+  const url = `${origin}/c/${card.slug}`;
   const [copied, setCopied] = useState(false);
-  const [canShare, setCanShare] = useState(false);
-  useEffect(() => {
-    setUrl(api.share.pageUrl(card.slug));
-    setCanShare(typeof navigator !== "undefined" && typeof navigator.share === "function");
-  }, [card.slug]);
 
   const copy = async () => {
     try {

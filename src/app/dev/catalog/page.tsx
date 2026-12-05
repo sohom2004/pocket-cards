@@ -92,6 +92,17 @@ export default function CatalogPage() {
         ))}
       </Section>
 
+      <Section title="Halo × layouts">
+        {LAYOUTS.map((l) => (
+          <Tile key={l.id} label={l.label} sub="halo, no logo image">
+            <div className="grid grid-cols-[1.6fr_1fr] items-center gap-4">
+              {show(make({ palette, layout: l.id, background: { effect: "halo", intensity: 0.7 } }), "16 / 12")}
+              {show(make({ palette, layout: l.id, orientation: "portrait", background: { effect: "halo", intensity: 0.7 } }), "10 / 12")}
+            </div>
+          </Tile>
+        ))}
+      </Section>
+
       <Section title={`Formats (${FORMATS.length}) — landscape and portrait`}>
         {FORMATS.map((f) => (
           <Tile key={f.id} label={f.label} sub={`${f.widthMm} × ${f.heightMm} mm · ${f.shape}`}>

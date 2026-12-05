@@ -58,6 +58,7 @@
 
 html {
   background: var(--color-void);
+  overflow-x: clip;
   -webkit-text-size-adjust: 100%;
 }
 
@@ -67,6 +68,8 @@ body {
   font-family: var(--font-sans);
   font-feature-settings: "cv11", "ss01", "calt";
   letter-spacing: -0.006em;
+  /* card blooms and the holder stage bleed past the viewport edge on phones; never scroll sideways for them */
+  overflow-x: clip;
   background:
     radial-gradient(1100px 620px at 12% -8%, rgba(216, 195, 160, 0.075), transparent 62%),
     radial-gradient(900px 700px at 96% 8%, rgba(185, 168, 186, 0.06), transparent 60%),
@@ -434,8 +437,13 @@ button.chip:hover { background: rgba(255, 255, 255, 0.09); color: var(--text-1);
 .pc-upper .pc-label { text-transform: uppercase; letter-spacing: 0.14em; font-size: 0.86em; }
 
 /* finishes */
+/* Foil lettering keeps the ink as its base metal, so it stays legible on any background;
+   the accents only tint it and the highlight travels with the tilt. */
 .pc-finish-foil .pc-foil {
-  background: linear-gradient(calc(100deg + var(--pc-px, 50) * 0.6deg), var(--c-accent2) 0%, var(--c-accent) 28%, #fffaf0 calc(30% + var(--pc-px, 50) * 0.4%), var(--c-accent) 64%, var(--c-accent2) 100%);
+  --foil-a: color-mix(in srgb, var(--c-accent) 55%, var(--c-ink));
+  --foil-b: color-mix(in srgb, var(--c-accent2) 30%, var(--c-ink));
+  --foil-hi: color-mix(in srgb, var(--c-ink) 55%, #fffaf0);
+  background: linear-gradient(calc(100deg + var(--pc-px, 50) * 0.6deg), var(--foil-b) 0%, var(--foil-a) 28%, var(--foil-hi) calc(30% + var(--pc-px, 50) * 0.4%), var(--foil-a) 64%, var(--foil-b) 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -515,6 +523,21 @@ button.chip:hover { background: rgba(255, 255, 255, 0.09); color: var(--text-1);
 .pc-fx-bokeh { position: absolute; border-radius: 50%; filter: blur(calc(var(--mm) * 1.1)); animation: pc-bokeh 14s ease-in-out infinite alternate; }
 @keyframes pc-bokeh { from { transform: translate(0, 0) scale(1); } to { transform: translate(calc(var(--mm) * 5), calc(var(--mm) * -3)) scale(1.12); } }
 
+/* on light stock a pale highlight would wash the lettering out, so the glint stays close to the ink */
+.pc-light.pc-finish-foil .pc-foil { --foil-hi: color-mix(in srgb, var(--c-ink) 72%, var(--c-accent)); --foil-a: color-mix(in srgb, var(--c-accent) 40%, var(--c-ink)); }
+
+/* Light stock: screen / soft-light / dodge layers vanish on a pale card, so the same
+   iridescence is laid down as a tint (multiply) instead of as added light. */
+.pc-light .pc-fx-holo { mix-blend-mode: multiply; filter: saturate(2.4); }
+.pc-light .pc-fx-holo-lines { mix-blend-mode: multiply; background: repeating-linear-gradient(calc(60deg + var(--pc-px, 50) * 0.25deg), rgba(0, 0, 0, 0.07) 0 calc(var(--mm) * 0.25), transparent calc(var(--mm) * 0.25) calc(var(--mm) * 1.3)); }
+.pc-light .pc-holo-sheen { mix-blend-mode: multiply; }
+.pc-light .pc-fx-nacre { mix-blend-mode: multiply; }
+.pc-light .pc-fx-prism { mix-blend-mode: multiply; }
+.pc-light .pc-shine-sweep, .pc-light .pc-fx-shimmer-sweep {
+  mix-blend-mode: normal;
+  background-image: linear-gradient(105deg, transparent 36%, color-mix(in srgb, var(--c-accent) 16%, transparent) 45%, rgba(255, 255, 255, 0.85) 50%, color-mix(in srgb, var(--c-accent) 16%, transparent) 55%, transparent 64%);
+}
+
 /* still frame: printing, thumbnails */
 .pc-still, .pc-still *, .pc-still *::before, .pc-still *::after { animation-play-state: paused !important; animation-delay: -1.2s !important; }
 .pc-still .pc-anim-reveal .pc-content > *, .pc-still.pc-anim-reveal .pc-content > * { animation: none !important; }
@@ -527,16 +550,30 @@ button.chip:hover { background: rgba(255, 255, 255, 0.09); color: var(--text-1);
 .c3d-flip[data-flipped="true"] { transform: rotateY(180deg); }
 .c3d-front, .c3d-back { backface-visibility: hidden; -webkit-backface-visibility: hidden; }
 .c3d-back { position: absolute; inset: 0; transform: rotateY(180deg); }
+/* Bloom behind a card: a wide ambient wash plus a tighter rim of light hugging the
+   silhouette, like a product lit from behind on a black sweep. Colours come from Card3D,
+   which lifts dark accents so the bloom still reads on near-black cards. */
 .c3d-glow {
   position: absolute;
-  inset: -7% -5%;
-  border-radius: 40%;
-  background: radial-gradient(closest-side, color-mix(in srgb, var(--c3d-glow) 78%, transparent), color-mix(in srgb, var(--c3d-glow2) 40%, transparent) 55%, transparent 100%);
-  filter: blur(54px);
-  opacity: calc(0.3 + var(--pc-hover, 0) * 0.14);
-  transform: translate(calc(var(--pc-ry, 0) * -1.2px), calc(var(--pc-rx, 0) * 1.2px + 4%));
-  transition: opacity 0.5s;
+  inset: 0;
   pointer-events: none;
+  opacity: calc(0.62 + var(--pc-hover, 0) * 0.38);
+  transform: translate(calc(var(--pc-ry, 0) * -1.4px), calc(var(--pc-rx, 0) * 1.4px));
+  transition: opacity 0.5s;
+}
+.c3d-glow::before, .c3d-glow::after { content: ""; position: absolute; }
+.c3d-glow::before {
+  inset: -24% -17% -30%;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--c3d-glow) 62%, transparent) 0%, color-mix(in srgb, var(--c3d-glow2) 34%, transparent) 46%, transparent 100%);
+  filter: blur(46px);
+}
+.c3d-glow::after {
+  inset: 5% 3% -3%;
+  border-radius: 14%;
+  background: linear-gradient(160deg, var(--c3d-glow), var(--c3d-glow2));
+  filter: blur(30px);
+  opacity: 0.6;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -544,6 +581,9 @@ button.chip:hover { background: rgba(255, 255, 255, 0.09); color: var(--text-1);
   .pc-shine-sweep, .pc-fx-shimmer-sweep { background-position: 46% 0; }
   .c3d-rot { transform: none !important; }
   .c3d-flip { transition: none; }
+  /* no pointer tracking here, so hover strengthens the bloom with a plain fade */
+  .c3d-glow { transform: none; opacity: 0.62; }
+  .c3d:hover .c3d-glow, .c3d:focus-within .c3d-glow { opacity: 1; }
   .skeleton, .spinner { animation-duration: 3s; }
   html { scroll-behavior: auto; }
 }
@@ -554,6 +594,7 @@ button.chip:hover { background: rgba(255, 255, 255, 0.09); color: var(--text-1);
   body::before { display: none; }
   .no-print { display: none !important; }
   .pc-shadow { filter: none !important; }
+  .c3d-glow { display: none; }
   * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
 }
 
@@ -587,7 +628,8 @@ button.chip:hover { background: rgba(255, 255, 255, 0.09); color: var(--text-1);
 @keyframes pc-metal-a { 0% { transform: translate(-7%, 5%) rotate(0deg) scale(1); } 50% { transform: translate(6%, -6%) rotate(40deg) scale(1.2); } 100% { transform: translate(8%, 7%) rotate(-25deg) scale(1.05); } }
 @keyframes pc-metal-b { to { transform: rotate(360deg); } }
 .pc-fx-halo { animation: pc-halo 6s ease-in-out infinite; }
-@keyframes pc-halo { 0%, 100% { transform: scale(1); filter: blur(calc(var(--mm) * 1.5)) brightness(0.9); } 50% { transform: scale(1.03); filter: blur(calc(var(--mm) * 2)) brightness(1.2); } }
+@keyframes pc-halo { 0%, 100% { transform: scale(1); filter: blur(calc(var(--mm) * 0.5)) brightness(0.9); } 50% { transform: scale(1.04); filter: blur(calc(var(--mm) * 0.8)) brightness(1.25); } }
+.pc-still .pc-fx-halo { filter: blur(calc(var(--mm) * 0.6)); }
 
 /* premium finishes */
 .pc-soft-touch { background: radial-gradient(calc(var(--mm) * 60) circle at calc(var(--pc-px, 35) * 1%) calc(var(--pc-py, 20) * 1%), rgba(255, 255, 255, 0.1), transparent 70%), rgba(0, 0, 0, 0.14); }
@@ -624,6 +666,28 @@ button.chip:hover { background: rgba(255, 255, 255, 0.09); color: var(--text-1);
   .pc-unveil { display: none; }
   .pc-anim-parallax .pc-bg, .pc-anim-parallax .pc-art, .pc-anim-parallax .pc-content { transform: none; }
 }
+
+/* editor: on small screens the sticky preview needs a backdrop for the form scrolling under it */
+@media (max-width: 1023.98px) {
+  .editor-preview { background: linear-gradient(180deg, rgba(5, 5, 6, 0.96) 78%, transparent); }
+}
+/* horizontally scrolling tab strips: fade the trailing edge to show there is more */
+.scroll-fade-x { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 44px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 44px), transparent); padding-right: 36px; }
+
+/* 404: an empty card slot */
+.nf-slot { width: min(62vw, 250px); perspective: 900px; }
+.nf-slot-card {
+  position: relative;
+  aspect-ratio: 1.586;
+  padding: 11% 10%;
+  border-radius: 16px;
+  transform: rotateX(16deg) rotateZ(-4deg);
+  border: 1px dashed rgba(244, 241, 236, 0.26);
+  background: linear-gradient(150deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.012));
+  box-shadow: 0 30px 60px -28px rgba(216, 195, 160, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+.nf-slot-line { display: block; height: 6px; border-radius: 99px; background: rgba(244, 241, 236, 0.2); }
+.nf-slot-code { position: absolute; right: 10%; bottom: 11%; font-family: var(--font-mono); font-size: 13px; letter-spacing: 0.14em; color: var(--color-champagne); opacity: 0.85; }
 
 /* holder: the focus ring belongs on the front card, not the whole stage */
 .holder-stage:focus-visible { outline: none; }

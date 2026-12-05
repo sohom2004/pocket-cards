@@ -112,7 +112,7 @@ export function PublicCard({ card, owner }: { card: Card; owner: { name: string;
               </>
             )}
           </div>
-          {!mine && user === null && <p className="text-3 mt-3 text-center text-[12.5px]">Adding to a holder needs a free account. Saving the contact doesn't.</p>}
+          {!mine && user === null && <p className="text-3 mt-3 text-center text-[12.5px]">Adding to a holder needs a free account. Saving the contact doesn&rsquo;t.</p>}
           {mine && <a className="text-2 mt-2 inline-flex min-h-11 items-center gap-1.5 text-[13.5px] hover:text-[var(--text-1)]" href={api.share.vcardUrl(card.slug)} download><IconContact size={16} />Download vCard</a>}
 
           {links.length > 0 && (

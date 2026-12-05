@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
 import type { CardSpec } from "@/lib/types";
 import { hexToRgb, isDark, mix, rgba } from "@/lib/client/color";
+import { contourPaths, marbleVeins } from "./contours";
 import { seeded, type CardGeometry } from "./shape";
 
 interface FxProps {
@@ -126,7 +127,7 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
       layers = (
         <>
           <L style={{ background: `linear-gradient(150deg, ${p.surface} 0%, ${p.background} 60%, ${mix(p.background, accent2, 0.25)} 100%)` }} />
-          <Noise id={fid} geo={geo} freq={0.42} octaves={3} color={lightInk} opacity={0.18 + k * 0.4} blend={dark ? "soft-light" : "multiply"} gain={1.6} bias={-0.42} />
+          <Noise id={fid} geo={geo} freq={dark ? 0.42 : 0.62} octaves={3} color={dark ? lightInk : mix(p.ink, p.background, 0.25)} opacity={dark ? 0.18 + k * 0.4 : 0.07 + k * 0.15} blend={dark ? "soft-light" : "multiply"} gain={1.6} bias={dark ? -0.42 : -0.5} />
         </>
       );
       break;
@@ -135,8 +136,8 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
       layers = (
         <>
           <L style={{ background: `linear-gradient(160deg, ${mix(p.background, "#ffffff", dark ? 0.03 : 0.25)} 0%, ${p.background} 100%)` }} />
-          <Noise id={fid} geo={geo} freq="0.02 0.16" octaves={4} color={dark ? "#ffffff" : "#5a4a36"} opacity={0.1 + k * 0.28} blend={dark ? "soft-light" : "multiply"} gain={1.5} bias={-0.5} />
-          <Noise id={`${fid}2`} geo={geo} freq={0.7} octaves={2} color={dark ? "#ffffff" : "#3b2f20"} opacity={0.08 + k * 0.14} blend={dark ? "overlay" : "multiply"} seed={11} />
+          <Noise id={fid} geo={geo} freq="0.02 0.16" octaves={4} color={dark ? "#ffffff" : "#5a4a36"} opacity={dark ? 0.1 + k * 0.28 : 0.06 + k * 0.14} blend={dark ? "soft-light" : "multiply"} gain={1.5} bias={-0.5} />
+          <Noise id={`${fid}2`} geo={geo} freq={0.7} octaves={2} color={dark ? "#ffffff" : "#3b2f20"} opacity={dark ? 0.08 + k * 0.14 : 0.04 + k * 0.07} blend={dark ? "overlay" : "multiply"} seed={11} />
         </>
       );
       break;
@@ -152,8 +153,9 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
       break;
 
     case "carbon": {
-      const a = rgba(lightInk, 0.05 + k * 0.1);
-      const b = rgba("#000000", 0.25 + k * 0.3);
+      // on light stock the weave is a soft tonal emboss, not black thread
+      const a = dark ? rgba("#ffffff", 0.05 + k * 0.1) : rgba("#ffffff", 0.2 + k * 0.2);
+      const b = dark ? rgba("#000000", 0.25 + k * 0.3) : rgba(p.ink, 0.045 + k * 0.06);
       layers = (
         <>
           <L style={{ background: p.background }} />
@@ -164,49 +166,68 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
               backgroundPosition: `0 ${mm(0.4)}, ${mm(0.8)} 0, 0 ${mm(0.8)}, ${mm(0.8)} ${mm(0.4)}`,
             }}
           />
-          <L style={{ background: `linear-gradient(115deg, ${rgba("#ffffff", 0.1)} 0%, transparent 40%, ${rgba("#000000", 0.3)} 100%)` }} />
+          <L style={{ background: `linear-gradient(115deg, ${rgba("#ffffff", dark ? 0.1 : 0.5)} 0%, transparent 40%, ${rgba("#000000", dark ? 0.3 : 0.06)} 100%)` }} />
         </>
       );
       break;
     }
 
-    case "marble":
+    case "marble": {
+      const veins = marbleVeins(`${spec.content.name}:${p.background}`, W, H);
+      // light stone takes darker seams, dark stone takes pale ones
+      const veinTone = dark ? mix(p.muted, p.ink, 0.5) : mix(p.muted, p.background, 0.18);
+      const cloud = dark ? mix(p.surface, "#ffffff", 0.08) : mix(p.surface, p.muted, 0.22);
+      const [cr, cg, cb] = hexToRgb(cloud).map((v) => (v / 255).toFixed(3));
       layers = (
         <>
-          <L style={{ background: `linear-gradient(135deg, ${mix(p.background, p.surface, 0.3)}, ${p.background})` }} />
-          <svg className="pc-layer" width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" style={{ opacity: 0.3 + k * 0.6 }} aria-hidden>
-            <filter id={fid} x="0" y="0" width="100%" height="100%" colorInterpolationFilters="sRGB">
-              <feTurbulence type="turbulence" baseFrequency="0.0032 0.0058" numOctaves={5} seed={7} />
-              <feColorMatrix values={`0 0 0 0 ${hexToRgb(p.muted)[0] / 255} 0 0 0 0 ${hexToRgb(p.muted)[1] / 255} 0 0 0 0 ${hexToRgb(p.muted)[2] / 255} -16 0 0 0 1.3`} />
-            </filter>
-            <filter id={`${fid}2`} x="0" y="0" width="100%" height="100%" colorInterpolationFilters="sRGB">
-              <feTurbulence type="fractalNoise" baseFrequency="0.004" numOctaves={3} seed={21} />
-              <feColorMatrix values={`0 0 0 0 ${hexToRgb(p.surface)[0] / 255} 0 0 0 0 ${hexToRgb(p.surface)[1] / 255} 0 0 0 0 ${hexToRgb(p.surface)[2] / 255} 1.6 0 0 0 -0.62`} />
-            </filter>
-            <rect width={W} height={H} filter={`url(#${fid}2)`} />
-            <rect width={W} height={H} filter={`url(#${fid})`} />
+          <L style={{ background: `linear-gradient(135deg, ${mix(p.background, p.surface, 0.45)}, ${p.background} 55%, ${mix(p.background, p.surface, 0.25)})` }} />
+          <svg className="pc-layer" width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden>
+            <defs>
+              {/* broad tonal clouds inside the stone */}
+              <filter id={`${fid}2`} x="0" y="0" width="100%" height="100%" colorInterpolationFilters="sRGB">
+                <feTurbulence type="fractalNoise" baseFrequency="0.0026 0.0042" numOctaves={3} seed={21} />
+                <feColorMatrix values={`0 0 0 0 ${cr} 0 0 0 0 ${cg} 0 0 0 0 ${cb} 2.4 0 0 0 -1.05`} />
+                <feGaussianBlur stdDeviation="6" />
+              </filter>
+              {/* warp the drawn seams so they wander like mineral veins, then bleed them softly into the stone */}
+              <filter id={fid} filterUnits="userSpaceOnUse" x={-60} y={-60} width={W + 120} height={H + 120} colorInterpolationFilters="sRGB">
+                <feTurbulence type="fractalNoise" baseFrequency="0.0034" numOctaves={2} seed={7} result="warp" />
+                <feDisplacementMap in="SourceGraphic" in2="warp" scale={74} xChannelSelector="R" yChannelSelector="G" result="seams" />
+                <feTurbulence type="fractalNoise" baseFrequency="0.03" numOctaves={2} seed={3} result="fine" />
+                <feDisplacementMap in="seams" in2="fine" scale={7} xChannelSelector="G" yChannelSelector="R" result="crisp" />
+                <feGaussianBlur in="crisp" stdDeviation="9" result="bleed" />
+                <feGaussianBlur in="crisp" stdDeviation="0.7" result="soft" />
+                <feMerge><feMergeNode in="bleed" /><feMergeNode in="bleed" /><feMergeNode in="soft" /></feMerge>
+              </filter>
+            </defs>
+            <rect width={W} height={H} filter={`url(#${fid}2)`} opacity={0.35 + k * 0.5} />
+            <g filter={`url(#${fid})`} fill="none" strokeLinecap="round" strokeLinejoin="round" opacity={0.4 + k * 0.5}>
+              {veins.map((v, i) => (
+                <path key={i} d={v.d} stroke={v.accent ? mix(veinTone, p.accent, 0.45) : veinTone} strokeWidth={v.w} strokeOpacity={v.o} />
+              ))}
+            </g>
           </svg>
+          <L style={{ background: `linear-gradient(120deg, ${rgba("#ffffff", dark ? 0.05 : 0.22)} 0%, transparent 42%, ${rgba("#000000", dark ? 0.16 : 0.04)} 100%)` }} />
         </>
       );
       break;
+    }
 
-    case "topographic":
+    case "topographic": {
+      const lines = contourPaths(`${spec.content.name}:${spec.format}`, W, H);
       layers = (
         <>
           <L style={{ background: base }} />
-          <svg className="pc-layer" width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" style={{ opacity: 0.18 + k * 0.4 }} aria-hidden>
-            <filter id={fid} x="0" y="0" width="100%" height="100%" colorInterpolationFilters="sRGB">
-              <feTurbulence type="fractalNoise" baseFrequency="0.0022" numOctaves={1} seed={Math.floor(rand() * 90) + 2} />
-              <feComponentTransfer>
-                <feFuncR type="discrete" tableValues="0 0 0 0 1 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 1 0 0 0 0" />
-              </feComponentTransfer>
-              <feColorMatrix values={`0 0 0 0 ${hexToRgb(p.accent)[0] / 255} 0 0 0 0 ${hexToRgb(p.accent)[1] / 255} 0 0 0 0 ${hexToRgb(p.accent)[2] / 255} 1 0 0 0 0`} />
-            </filter>
-            <rect width={W} height={H} filter={`url(#${fid})`} />
+          <svg className="pc-layer" width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" fill="none" stroke={p.accent} strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.3 + k * 0.5 }} aria-hidden>
+            <path d={lines.minor} strokeWidth={1.5} strokeOpacity={0.62} />
+            <path d={lines.major} strokeWidth={2.4} />
           </svg>
+          {/* let the terrain fall away under the text block */}
+          <L style={{ background: `radial-gradient(90% 100% at 22% 62%, ${rgba(p.background, 0.5)}, transparent 72%)` }} />
         </>
       );
       break;
+    }
 
     case "grid": {
       const line = rgba(p.accent, 0.1 + k * 0.22);
@@ -444,8 +465,9 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
     case "spotlight":
       layers = (
         <>
-          <L style={{ background: mix(p.background, "#000000", 0.45) }} />
-          <L className="pc-fx-spot" style={{ background: `radial-gradient(${mm(30)} circle at var(--sx) var(--sy), ${rgba(mix(p.surface, p.accent, 0.3), 0.5 + k * 0.5)}, ${rgba(p.surface, 0.5)} 45%, transparent 75%)` }} />
+          {/* dark cards sink into shadow; light cards only dim a little so their ink stays readable */}
+          <L style={{ background: dark ? mix(p.background, "#000000", 0.45) : mix(p.background, p.ink, 0.13) }} />
+          <L className="pc-fx-spot" style={{ background: dark ? `radial-gradient(${mm(30)} circle at var(--sx) var(--sy), ${rgba(mix(p.surface, p.accent, 0.3), 0.5 + k * 0.5)}, ${rgba(p.surface, 0.5)} 45%, transparent 75%)` : `radial-gradient(${mm(34)} circle at var(--sx) var(--sy), ${rgba(mix(p.background, "#ffffff", 0.85), 0.75 + k * 0.25)}, ${rgba(mix(p.background, "#ffffff", 0.5), 0.5)} 45%, transparent 78%)` }} />
           <L
             className="pc-fx-spot"
             style={{
@@ -500,9 +522,9 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
     case "halo":
       layers = (
         <>
-          <L style={{ background: `radial-gradient(90% 110% at ${anchor.x}% ${anchor.y}%, ${p.surface} 0%, ${p.background} 62%, ${mix(p.background, "#000000", 0.3)} 100%)` }} />
-          <L className="pc-fx-halo" style={{ opacity: 0.4 + k * 0.6, background: `radial-gradient(circle at ${anchor.x}% ${anchor.y}%, transparent ${mm(6.5)}, ${rgba(p.accent, 0.9)} ${mm(8.4)}, ${rgba(accent2, 0.5)} ${mm(11)}, transparent ${mm(19)})`, filter: `blur(${mm(1.5)})` }} />
-          <L style={{ opacity: 0.3 + k * 0.4, background: `radial-gradient(circle at ${anchor.x}% ${anchor.y}%, transparent ${mm(8)}, ${rgba("#ffffff", 0.75)} ${mm(8.5)}, transparent ${mm(9.1)})`, filter: `blur(${mm(0.22)})` }} />
+          <L style={{ background: `radial-gradient(90% 110% at ${anchor.x}% ${anchor.y}%, ${p.surface} 0%, ${p.background} 62%, ${mix(p.background, "#000000", dark ? 0.3 : 0.1)} 100%)` }} />
+          {/* the ring itself is drawn by CardRenderer around the actual logo / monogram */}
+          <L style={{ opacity: 0.25 + k * 0.45, background: `radial-gradient(${mm(34)} circle at ${anchor.x}% ${anchor.y}%, ${rgba(p.accent, 0.3)}, ${rgba(accent2, 0.12)} 45%, transparent 75%)` }} />
         </>
       );
       break;
