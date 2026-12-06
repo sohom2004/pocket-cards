@@ -114,19 +114,21 @@ export async function generateCards(req: GenerateRequest, user: GeneratorUser): 
 async function runLlm(cfg: LlmConfig, req: GenerateRequest, site: SiteContext | null, n: number, custom: boolean): Promise<LlmVariants> {
   let image: string | null = null;
   if (cfg.vision && req.referenceImageUrl) image = await imageForModel(req.referenceImageUrl).catch(() => null);
+  // No reference image: let vision models see the website's own preview image instead.
+  if (cfg.vision && !image && site?.ogImage) image = await imageForModel(site.ogImage).catch(() => null);
   const hasImage = !!req.referenceImageUrl;
   const messages: ChatMessage[] = [
     { role: "system", content: buildSystemPrompt({ hasImage, custom }) },
     userMessage(buildUserPrompt({ req, site, variants: n, hasImage, custom }), image),
   ];
   // "More variations" requests run hotter so the model explores further from earlier results.
-  const first = await chat(cfg, messages, { json: true, temperature: req.avoid?.length ? 1 : undefined, maxTokens: custom ? 6000 : 3000 });
+  const first = await chat(cfg, messages, { json: true, temperature: req.avoid?.length ? 1 : undefined, maxTokens: custom ? 12000 : 8000 });
   const attempt = parse(first);
   if (attempt.ok) return attempt.data;
 
   // One repair round with the validation errors.
   messages.push({ role: "assistant", content: first.slice(0, 6000) }, { role: "user", content: buildRepairPrompt(attempt.error) });
-  const second = await chat(cfg, messages, { json: true, temperature: 0.3, maxTokens: custom ? 6000 : 3000 });
+  const second = await chat(cfg, messages, { json: true, temperature: 0.3, maxTokens: custom ? 12000 : 8000 });
   const retry = parse(second);
   if (retry.ok) return retry.data;
   throw new Error("model output was not valid JSON");

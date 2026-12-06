@@ -18,7 +18,8 @@ export interface ChatMessage {
   content: string | Part[];
 }
 
-const TIMEOUT_MS = 45_000;
+/** Big or "reasoning" models can take a while for 3 designs; override with LLM_TIMEOUT_MS. */
+const TIMEOUT_MS = Math.max(10_000, Number(process.env.LLM_TIMEOUT_MS) || 120_000);
 
 export class LlmError extends Error {
   constructor(message: string, readonly status?: number) {
@@ -74,7 +75,11 @@ export async function chat(cfg: LlmConfig, messages: ChatMessage[], opts: { json
     }
   } catch (e) {
     const name = (e as Error)?.name;
-    throw new LlmError(name === "TimeoutError" || name === "AbortError" ? "LLM request timed out" : "LLM endpoint unreachable");
+    throw new LlmError(
+      name === "TimeoutError" || name === "AbortError"
+        ? `LLM request timed out after ${Math.round(TIMEOUT_MS / 1000)}s — this model is too slow for card generation; try a faster one`
+        : "LLM endpoint unreachable",
+    );
   }
   if (!res.ok) {
     await res.body?.cancel().catch(() => {});
@@ -87,8 +92,11 @@ export async function chat(cfg: LlmConfig, messages: ChatMessage[], opts: { json
   } catch {
     throw new LlmError("LLM returned a non-JSON response");
   }
-  const choice = (data as { choices?: Array<{ message?: { content?: unknown } }> })?.choices?.[0];
+  const choice = (data as { choices?: Array<{ finish_reason?: string; message?: { content?: unknown; reasoning_content?: unknown } }> })?.choices?.[0];
   const content = choice?.message?.content;
+  if ((content === null || content === "" || content === undefined) && choice?.finish_reason === "length") {
+    throw new LlmError("LLM used its whole token budget thinking and returned no answer — try a faster or non-reasoning model");
+  }
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
     return content.map((p) => (typeof p === "string" ? p : typeof p?.text === "string" ? p.text : "")).join("");

@@ -26,6 +26,10 @@ export interface SiteContext {
   phones: string[];
   /** Social profile links found in <a href>. */
   socials: SocialLink[];
+  /** Font families the site uses (from its CSS / Google Fonts links), most used first. */
+  fonts: string[];
+  /** Whether the site's look is predominantly dark or light (best guess from its CSS backgrounds). */
+  scheme?: "dark" | "light";
 }
 
 const SOCIAL_HOSTS: Array<[RegExp, SocialLink["platform"]]> = [
@@ -212,19 +216,75 @@ export function extractVisibleText(html: string, max = 1500): string {
     .slice(0, max);
 }
 
-/** Collect colours from <style> blocks, style="" attributes and theme-color; rank by frequency. */
-export function extractColors(html: string, limit = 6): string[] {
+/** All CSS on the page: <style> blocks, style="" attributes, plus any fetched external stylesheets. */
+function collectCss(html: string, extraCss = ""): string {
   const sources: string[] = [];
   for (const m of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)) sources.push(m[1]);
   for (const m of html.matchAll(/\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) sources.push(m[1] ?? m[2] ?? "");
-  const css = sources.join("\n").slice(0, 400000);
+  if (extraCss) sources.push(extraCss);
+  return sources.join("\n").slice(0, 1_200_000);
+}
+
+const GENERIC_FONTS = new Set([
+  "sans-serif", "serif", "monospace", "cursive", "fantasy", "system-ui", "ui-sans-serif", "ui-serif", "ui-monospace", "ui-rounded",
+  "-apple-system", "blinkmacsystemfont", "segoe ui", "roboto", "helvetica", "helvetica neue", "arial", "noto sans", "inherit", "initial",
+  "unset", "apple color emoji", "segoe ui emoji", "segoe ui symbol", "noto color emoji", "emoji", "math", "fangsong",
+]);
+
+/** Font families used by the site, most frequent first (generic/system stacks excluded). */
+export function extractFonts(html: string, extraCss = "", limit = 4): string[] {
+  const counts = new Map<string, number>();
+  const bump = (name: string, w = 1) => {
+    const n = name.trim().replace(/^['"]|['"]$/g, "").replace(/\s+/g, " ").trim();
+    if (!n || n.length > 40 || n.startsWith("var(") || GENERIC_FONTS.has(n.toLowerCase()) || /icon|awesome|symbols|glyph/i.test(n)) return;
+    counts.set(n, (counts.get(n) ?? 0) + w);
+  };
+  // Google Fonts links name families explicitly; weight them highly.
+  for (const m of html.matchAll(/fonts\.googleapis\.com\/css2?\?([^"'\s>]+)/gi)) {
+    for (const f of m[1].matchAll(/family=([^&:]+)/g)) {
+      try {
+        bump(decodeURIComponent(f[1].replace(/\+/g, " ")), 5);
+      } catch {
+        /* malformed */
+      }
+    }
+  }
+  const css = collectCss(html, extraCss);
+  for (const m of css.matchAll(/@font-face\s*{[^}]*?font-family\s*:\s*([^;}]+)/gi)) bump(m[1], 2);
+  for (const m of css.matchAll(/font-family\s*:\s*([^;}]+)/gi)) bump(m[1].split(",")[0]);
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([n]) => n).slice(0, limit);
+}
+
+/** Best guess whether the site is dark or light, from its most-declared background colours. */
+export function extractScheme(html: string, extraCss = ""): "dark" | "light" | undefined {
+  const css = collectCss(html, extraCss);
+  const counts = new Map<string, number>();
+  const re = /(?:^|[;{\s])(?:background(?:-color)?|--[\w-]*(?:bg|background)[\w-]*)\s*:\s*(#[0-9a-f]{3,8}\b|rgba?\([^)]*\)|white|black)/gi;
+  for (const m of css.matchAll(re)) {
+    const hex = parseColor(m[1]);
+    if (hex) counts.set(hex, (counts.get(hex) ?? 0) + 1);
+  }
+  const top = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4);
+  if (!top.length) return undefined;
+  let dark = 0;
+  let total = 0;
+  for (const [hex, n] of top) {
+    total += n;
+    if (hexToHsl(hex).l < 0.35) dark += n;
+  }
+  return dark / total > 0.5 ? "dark" : "light";
+}
+
+/** Collect colours from <style> blocks, style="" attributes, external CSS and theme-color; rank by frequency. */
+export function extractColors(html: string, limit = 6, extraCss = ""): string[] {
+  const css = collectCss(html, extraCss);
   const counts = new Map<string, number>();
   const bump = (hex: string | null, w = 1) => {
     if (!hex || isNeutral(hex)) return;
     counts.set(hex, (counts.get(hex) ?? 0) + w);
   };
   for (const m of css.matchAll(/#(?:[0-9a-f]{6}|[0-9a-f]{3})\b/gi)) bump(parseColor(m[0]));
-  for (const m of css.matchAll(/rgba?\([^)]*\)/gi)) bump(parseColor(m[0]));
+  for (const m of css.matchAll(/(?:rgba?|hsla?)\([^)]*\)/gi)) bump(parseColor(m[0]));
   // Merge near-duplicates (same hue family & lightness) so ranking isn't fragmented.
   const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
   const out: string[] = [];
@@ -241,7 +301,7 @@ export function extractColors(html: string, limit = 6): string[] {
   return out;
 }
 
-export function extractContext(html: string, base: URL): SiteContext {
+export function extractContext(html: string, base: URL, extraCss = ""): SiteContext {
   const head = html.slice(0, 200000);
   const titleRaw = head.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1];
   const title = titleRaw ? decodeEntities(titleRaw).replace(/\s+/g, " ").trim().slice(0, 160) : undefined;
@@ -276,7 +336,7 @@ export function extractContext(html: string, base: URL): SiteContext {
     .slice(0, 5);
 
   const text = extractVisibleText(html);
-  const colors = extractColors(html);
+  const colors = extractColors(html, 6, extraCss);
   if (theme && !isNeutral(theme) && !colors.includes(theme)) colors.unshift(theme);
 
   const fullText = decodeEntities(html.replace(/<(script|style)\b[\s\S]*?<\/\1\s*>/gi, " "));
@@ -312,7 +372,26 @@ export function extractContext(html: string, base: URL): SiteContext {
     emails,
     phones,
     socials,
+    fonts: extractFonts(html, extraCss),
+    scheme: extractScheme(html, extraCss),
   };
+}
+
+/** Linked stylesheets (most sites keep their brand colours and fonts there, not inline). */
+function stylesheetUrls(html: string, base: URL, max = 4): URL[] {
+  const out: URL[] = [];
+  for (const t of html.slice(0, 300000).match(/<link\b[^>]*>/gi) ?? []) {
+    if (!/\bstylesheet\b/i.test(attr(t, "rel") ?? "")) continue;
+    const href = absolutise(attr(t, "href"), base);
+    if (!href || !/^https?:/i.test(href) || /fonts\.googleapis\.com/i.test(href)) continue;
+    try {
+      out.push(new URL(href));
+    } catch {
+      /* ignore */
+    }
+    if (out.length >= max) break;
+  }
+  return out;
 }
 
 /** Fetch and analyse a website. Throws on network / policy errors. */
@@ -321,5 +400,9 @@ export async function fetchSiteContext(website: string): Promise<SiteContext> {
   if (!u) throw new Error("Invalid website URL");
   const { url, body, contentType } = await safeFetchText(u);
   if (contentType && !/html|xml|text\/plain/i.test(contentType)) throw new Error(`Website returned ${contentType}`);
-  return extractContext(body, url);
+  // Each stylesheet goes through the same SSRF guard, timeout and size cap; failures are ignored.
+  const sheets = await Promise.all(
+    stylesheetUrls(body, url).map((s) => safeFetchText(s, "text/css,*/*;q=0.1").then((r) => r.body).catch(() => "")),
+  );
+  return extractContext(body, url, sheets.join("\n"));
 }

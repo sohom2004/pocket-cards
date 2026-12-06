@@ -3,7 +3,7 @@
  * keywords → mood → palette / typography / effect / layout / animation / finish,
  * with N distinct variants produced by rotating combos within the mood.
  */
-import { PALETTES, getEffect, getPalette, type AnimationId, type EffectId, type FinishId, type LayoutId, type TypographyId } from "../catalog";
+import { PALETTES, TYPOGRAPHY, getEffect, getFont, getPalette, type AnimationId, type EffectId, type FinishId, type LayoutId, type TypographyId } from "../catalog";
 import type { CardPalette, GenerateRequest, Orientation } from "../types";
 import { contrast, hexToHsl, hslToHex, isDark, isNeutral, mix, parseColor } from "./color";
 import type { SiteContext } from "./context";
@@ -202,6 +202,26 @@ export interface FallbackVariant {
 
 const titleCase = (s: string) => s.replace(/(^|[\s-])([a-z])/g, (_, a, b) => a + b.toUpperCase());
 
+/** Typography sets that resemble the website's fonts (exact family match first, then by style). */
+function typographyForFonts(fonts: string[]): TypographyId[] {
+  const out: TypographyId[] = [];
+  const add = (...ids: TypographyId[]) => ids.forEach((id) => !out.includes(id) && out.push(id));
+  for (const raw of fonts) {
+    const f = raw.toLowerCase();
+    const exact = TYPOGRAPHY.filter((t) => [getFont(t.display).family, getFont(t.body).family].some((fam) => fam.toLowerCase() === f));
+    if (exact.length) add(...exact.map((t) => t.id));
+    else if (/mono|code|courier|consol/.test(f)) add("engineer", "technical");
+    else if (/playfair|didot|bodoni|vogue/.test(f)) add("luxe", "editorial");
+    else if (/garamond|caslon|baskerville|times|georgia|merriweather|lora|crimson|serif|cormorant|libre/.test(f)) add("classic-serif", "editorial");
+    else if (/fraunces|recoleta|cooper|soft/.test(f)) add("soft-serif");
+    else if (/syne|clash|unbounded|druk|monument|archivo black|anton|bebas/.test(f)) add("avant", "futurist");
+    else if (/space grotesk|grotesk|neue|geist|satoshi|general sans|inter tight/.test(f)) add("geometric", "swiss");
+    else if (/manrope|nunito|rubik|poppins|montserrat|quicksand|dm sans|outfit|plus jakarta/.test(f)) add("modern-humanist", "geometric");
+    else if (/inter|sf pro|open sans|lato|source sans|ibm plex sans|work sans/.test(f)) add("swiss");
+  }
+  return out.slice(0, 3);
+}
+
 /** Generate N raw variants. */
 export function fallbackVariants(req: GenerateRequest, site: SiteContext | null, n: number, custom: boolean): FallbackVariant[] {
   const text = [req.description, req.customPrompt, req.content?.title, req.content?.company, site?.title, site?.description, site?.text?.slice(0, 600)]
@@ -225,6 +245,7 @@ export function fallbackVariants(req: GenerateRequest, site: SiteContext | null,
   }
 
   // Designs already shown to the user (from "More variations") are skipped.
+  const siteTypography = typographyForFonts(site?.fonts ?? []);
   const used = new Set<string>(req.avoid ?? []);
   const out: FallbackVariant[] = [];
   for (let i = 0; out.length < n && i < n * 24; i++) {
@@ -237,7 +258,8 @@ export function fallbackVariants(req: GenerateRequest, site: SiteContext | null,
     let basePalette: CardPalette;
     let paletteName: string;
     if (brand.length && i % 2 === 0) {
-      const modes: BrandMode[] = ["bold", "light", "dark"];
+      // Lead with the website's own look when we know it.
+      const modes: BrandMode[] = site?.scheme === "dark" ? ["dark", "bold", "light"] : site?.scheme === "light" ? ["light", "bold", "dark"] : ["bold", "light", "dark"];
       const mode = modes[(i / 2) % 3];
       basePalette = paletteFromColor(brand[Math.floor(i / 6) % brand.length], mode);
       paletteName = mode === "bold" ? "Brand Bold" : mode === "light" ? "Brand Light" : "Brand Noir";
@@ -248,7 +270,7 @@ export function fallbackVariants(req: GenerateRequest, site: SiteContext | null,
     }
 
     let effect = pick(m.effects, 0);
-    const typography = pick(m.typography, 3);
+    const typography = siteTypography.length && i < 2 ? siteTypography[i % siteTypography.length] : pick(m.typography, 3);
     let layout = pick(m.layouts, 7);
     let animation = pick(m.animations, 11);
     const finish = pick(m.finishes, 13);

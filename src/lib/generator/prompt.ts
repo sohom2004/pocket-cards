@@ -92,11 +92,14 @@ export function buildUserPrompt({ req, site, variants, hasImage, custom }: Promp
       site.title && `title: ${site.title}`,
       site.description && `description: ${site.description}`,
       site.colors.length && `brand colours found: ${site.colors.join(", ")}`,
+      site.fonts.length && `fonts used on the site: ${site.fonts.join(", ")} (pick the closest typography: serif→serif sets, mono→mono sets, geometric/grotesk→sans sets)`,
+      site.scheme && `overall look of the site: ${site.scheme}`,
       site.emails.length && `emails on site: ${site.emails.join(", ")}`,
       site.phones.length && `phones on site: ${site.phones.join(", ")}`,
       site.text && `page text: ${site.text.slice(0, 900)}`,
     ].filter(Boolean);
     lines.push(`Website ${site.url}\n${parts.join("\n")}`);
+    lines.push(`Match the website's visual identity: reuse its brand colours, its ${site.scheme ?? "light or dark"} look and a typography close to its fonts, so the card feels like part of the same brand. Vary layout and effect across variants, not the identity.`);
   }
   if (req.referenceColors?.length) lines.push(`Colours from the user's logo/reference image: ${req.referenceColors.slice(0, 6).join(", ")} — build the palette around them.`);
   if (req.logoUrl) lines.push(`The user uploaded a logo; layouts that show a logo (classic, split, sidebar, badge) work well.`);
