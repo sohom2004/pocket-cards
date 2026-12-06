@@ -1,11 +1,12 @@
 /**
  * Card generator orchestrator: context → LLM (or offline fallback) → normalise.
  */
-import type { CardPalette, GenerateRequest, GenerateResponse, Orientation } from "../types";
+import type { BrandProfile, CardPalette, GenerateRequest, GenerateResponse, Orientation } from "../types";
 import { isNeutral, parseColor } from "./color";
-import { fetchSiteContext, type SiteContext } from "./context";
+import { analyzeBrand } from "./brand";
+import type { SiteContext } from "./context";
 import { BUILTIN_SHAPES, buildBuiltinShape, matchBuiltinShapes } from "./custom";
-import { fallbackVariants, paletteFromColor, detectMoods } from "./fallback";
+import { brandMatchVariant, fallbackVariants, paletteFromBrand, paletteFromColor, detectMoods } from "./fallback";
 import { chat, extractJson, imageForModel, isLlmUsable, userMessage, type ChatMessage, type LlmConfig } from "./llm";
 import { buildContentPolicy, normalizeSpec, type NormalizeContext } from "./normalize";
 import { buildRepairPrompt, buildSystemPrompt, buildUserPrompt } from "./prompt";
@@ -32,20 +33,26 @@ type Variant = GenerateResponse["variants"][number];
 
 const text = (v: unknown, max: number, fb: string) => (typeof v === "string" && v.trim() ? v.trim().replace(/\s+/g, " ").slice(0, max) : fb);
 
-export async function generateCards(req: GenerateRequest, user: GeneratorUser): Promise<GenerateResponse> {
+export async function generateCards(input: GenerateRequest, user: GeneratorUser): Promise<GenerateResponse> {
+  let req = input;
   const n = Math.min(4, Math.max(1, Math.round(req.variants ?? 3)));
   const custom = req.mode === "custom";
   if (custom && !user.premium) throw new PremiumRequiredError();
   const warnings: string[] = [];
 
-  // 1. Website context
+  // 1. Website brand analysis (cached per URL, so the wizard's preview call makes this free)
   let site: SiteContext | null = null;
+  let profile: BrandProfile | null = null;
   if (req.website?.trim()) {
     try {
-      site = await fetchSiteContext(req.website);
+      ({ site, profile } = await analyzeBrand(req.website));
     } catch (e) {
       warnings.push(`Couldn't read the website (${(e as Error).message}); generated from your description instead.`);
     }
+  }
+  // Use the company's own logo when the user didn't upload one.
+  if (profile?.logoUrl && !req.logoUrl && req.useSiteLogo !== false) {
+    req = { ...req, logoUrl: profile.logoUrl, content: { ...req.content, logoUrl: profile.logoUrl } };
   }
 
   const policy = buildContentPolicy(req, site);
@@ -53,7 +60,7 @@ export async function generateCards(req: GenerateRequest, user: GeneratorUser): 
     .map((c) => parseColor(c))
     .filter((c): c is string => !!c && !isNeutral(c));
   const moodText = `${req.description ?? ""} ${site?.description ?? ""} ${site?.text?.slice(0, 400) ?? ""}`;
-  const basePalette: CardPalette | undefined = brand.length ? paletteFromColor(brand[0], detectMoods(moodText)[0].dark ? "dark" : "light") : undefined;
+  const basePalette: CardPalette | undefined = (site && paletteFromBrand(site)) ?? (brand.length ? paletteFromColor(brand[0], detectMoods(moodText)[0].dark ? "dark" : "light") : undefined);
 
   const shapeFor = (() => {
     const matched = matchBuiltinShapes(`${req.customPrompt ?? ""} ${req.description ?? ""}`);
@@ -88,7 +95,8 @@ export async function generateCards(req: GenerateRequest, user: GeneratorUser): 
 
   // 3. Fallback / top-up
   if (variants.length < n) {
-    const fb = fallbackVariants(req, site, n, custom);
+    const match = site && !req.avoid?.length ? brandMatchVariant(req, site, custom) : null;
+    const fb = [...(match ? [match] : []), ...fallbackVariants(req, site, n, custom)];
     if (source === "llm" && fb.length) warnings.push(`Model returned ${variants.length} of ${n} variants; filled the rest offline.`);
     for (const v of fb) {
       if (variants.length >= n) break;
@@ -98,13 +106,24 @@ export async function generateCards(req: GenerateRequest, user: GeneratorUser): 
     }
   }
 
+  // Echo the site's corner style on rectangular formats so the card feels like its buttons and cards.
+  const corners = site?.brand?.corners;
+  if (corners) {
+    const radius = corners === "sharp" ? 0 : corners === "soft" ? 2.5 : 4.5;
+    for (const v of variants) {
+      if (v.spec.customShape || v.spec.cornerRadiusMm !== undefined) continue;
+      if (["us-standard", "eu-standard", "credit", "square", "slim", "mini"].includes(v.spec.format)) v.spec.cornerRadiusMm = radius;
+    }
+  }
+
   const response: GenerateResponse = { variants, source };
   if (site) {
     response.context = {
       title: site.siteName ?? site.title,
       summary: site.description ?? (site.text ? site.text.slice(0, 220) : undefined),
       colors: site.colors,
-      logoUrl: site.icons[0],
+      logoUrl: profile?.logoUrl ?? site.icons[0],
+      brand: profile ?? undefined,
     };
   }
   if (warnings.length) response.warnings = warnings;

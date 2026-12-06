@@ -3,7 +3,7 @@
  * Every JSON endpoint returns ApiResult<T>; helpers unwrap it and throw ApiError.
  */
 import type {
-  ApiResult, Card, CardSpec, GenerateRequest, GenerateResponse, HeldCard, PublicUser, PublishedDesign, UserSettings,
+  ApiResult, BrandProfile, Card, CardSpec, GenerateRequest, GenerateResponse, HeldCard, PublicUser, PublishedDesign, UserSettings,
 } from "@/lib/types";
 
 export class ApiError extends Error {
@@ -125,6 +125,7 @@ export const api = {
     expand: () => post<PublicUser>("/api/holder/expand"),
   },
   generate: (body: GenerateRequest) => post<GenerateResponse>("/api/generate", body),
+  brand: (website: string) => post<BrandProfile>("/api/brand", { website }),
   uploads: {
     create: async (file: File) => {
       const form = new FormData();

@@ -206,18 +206,23 @@ const titleCase = (s: string) => s.replace(/(^|[\s-])([a-z])/g, (_, a, b) => a +
 function typographyForFonts(fonts: string[]): TypographyId[] {
   const out: TypographyId[] = [];
   const add = (...ids: TypographyId[]) => ids.forEach((id) => !out.includes(id) && out.push(id));
-  for (const raw of fonts) {
+  for (const [idx, raw] of fonts.entries()) {
     const f = raw.toLowerCase();
+    const mono = /mono|code|courier|consol/.test(f);
+    // A code font further down the list is for snippets, not the brand voice.
+    if (mono && idx > 0) continue;
     const exact = TYPOGRAPHY.filter((t) => [getFont(t.display).family, getFont(t.body).family].some((fam) => fam.toLowerCase() === f));
     if (exact.length) add(...exact.map((t) => t.id));
-    else if (/mono|code|courier|consol/.test(f)) add("engineer", "technical");
+    else if (mono) add("engineer", "technical");
     else if (/playfair|didot|bodoni|vogue/.test(f)) add("luxe", "editorial");
     else if (/garamond|caslon|baskerville|times|georgia|merriweather|lora|crimson|serif|cormorant|libre/.test(f)) add("classic-serif", "editorial");
     else if (/fraunces|recoleta|cooper|soft/.test(f)) add("soft-serif");
     else if (/syne|clash|unbounded|druk|monument|archivo black|anton|bebas/.test(f)) add("avant", "futurist");
-    else if (/space grotesk|grotesk|neue|geist|satoshi|general sans|inter tight/.test(f)) add("geometric", "swiss");
+    else if (/space grotesk|grotesk|neue|geist|satoshi|general sans|inter tight|sohne|söhne|graphik|circular|cereal|aeonik/.test(f)) add("swiss", "geometric");
     else if (/manrope|nunito|rubik|poppins|montserrat|quicksand|dm sans|outfit|plus jakarta/.test(f)) add("modern-humanist", "geometric");
     else if (/inter|sf pro|open sans|lato|source sans|ibm plex sans|work sans/.test(f)) add("swiss");
+    // Unknown proprietary face as the main font: a neutral grotesk is the safest match.
+    else if (idx === 0) add("swiss");
   }
   return out.slice(0, 3);
 }
@@ -257,11 +262,13 @@ export function fallbackVariants(req: GenerateRequest, site: SiteContext | null,
     // Palette: alternate variants use the brand colour (bold background / light / dark).
     let basePalette: CardPalette;
     let paletteName: string;
-    if (brand.length && i % 2 === 0) {
+    // A website with a known brand colour keeps every variant on-brand; otherwise alternate with mood palettes.
+    const allBrand = !!site?.brand?.primary;
+    if (brand.length && (allBrand || i % 2 === 0)) {
       // Lead with the website's own look when we know it.
       const modes: BrandMode[] = site?.scheme === "dark" ? ["dark", "bold", "light"] : site?.scheme === "light" ? ["light", "bold", "dark"] : ["bold", "light", "dark"];
-      const mode = modes[(i / 2) % 3];
-      basePalette = paletteFromColor(brand[Math.floor(i / 6) % brand.length], mode);
+      const mode = modes[allBrand ? i % 3 : (i / 2) % 3];
+      basePalette = paletteFromColor(brand[Math.floor(i / (allBrand ? 3 : 6)) % brand.length], mode);
       paletteName = mode === "bold" ? "Brand Bold" : mode === "light" ? "Brand Light" : "Brand Noir";
     } else {
       const found = paletteById(m.palettes[(i + (seed % 3)) % m.palettes.length]);
@@ -329,4 +336,55 @@ export function fallbackVariants(req: GenerateRequest, site: SiteContext | null,
 
 function rotate<T>(arr: readonly T[], by: number): T[] {
   return [...arr.slice(by), ...arr.slice(0, by)];
+}
+
+/** Palette taken straight from the website's colour roles (page background, text, brand colour). */
+export function paletteFromBrand(site: SiteContext): CardPalette | null {
+  const b = site.brand;
+  if (!b || (!b.background && !b.primary)) return null;
+  const dark = site.scheme === "dark" || (!!b.background && isDark(b.background));
+  const background = b.background ?? (dark ? "#0b0b0c" : "#ffffff");
+  const ink = b.text ?? (dark ? "#f4f4f5" : "#111111");
+  const accent = b.primary ?? ink;
+  return {
+    background,
+    surface: mix(background, accent, 0.08),
+    ink,
+    muted: mix(ink, background, 0.42),
+    accent,
+    accent2: b.secondary ?? mix(accent, background, 0.4),
+  };
+}
+
+/**
+ * The closest the catalog gets to the website itself: its colours, a typography near its fonts,
+ * its logo, calm surface. Offered first whenever a site was analysed.
+ */
+export function brandMatchVariant(req: GenerateRequest, site: SiteContext, custom: boolean): FallbackVariant | null {
+  if (custom) return null;
+  const palette = paletteFromBrand(site);
+  if (!palette) return null;
+  const typography: TypographyId = typographyForFonts(site.fonts)[0] ?? "swiss";
+  const hasLogo = !!req.logoUrl;
+  const layout: LayoutId = hasLogo ? "classic" : "corner";
+  const effect: EffectId = "soft-gradient";
+  if (req.avoid?.includes(`${layout}|${effect}|${typography}`)) return null;
+  const spec: Record<string, unknown> = {
+    format: site.brand?.corners === "sharp" ? "eu-standard" : "credit",
+    orientation: req.preferences?.orientation ?? "landscape",
+    layout,
+    typography,
+    animation: req.preferences?.animated === false ? "none" : "tilt",
+    finish: isDark(palette.background) ? "soft-touch" : "matte",
+    palette,
+    background: { effect, intensity: 0.35 },
+    content: {},
+    back: { enabled: true, style: hasLogo ? "logo" : "qr" },
+  };
+  return {
+    name: `${site.siteName ?? site.title?.split(/\s[|–—-]\s/)[0]?.trim() ?? "Brand"} Match`.slice(0, 48),
+    rationale: "Built from the website's own colours, fonts and logo so it reads as part of the same brand.",
+    spec,
+    basePalette: palette,
+  };
 }

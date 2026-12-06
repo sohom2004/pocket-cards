@@ -56,7 +56,14 @@ export function sanitizeUploadedSvg(text: string): string {
 export async function saveUpload(ownerId: string, file: File): Promise<{ id: string; url: string }> {
   if (file.size > MAX_UPLOAD_BYTES) throw badRequest("file_too_large", "Max 4 MB");
   if (file.size === 0) throw badRequest("empty_file");
-  let data: Buffer = Buffer.from(await file.arrayBuffer());
+  return saveImageBuffer(ownerId, Buffer.from(await file.arrayBuffer()), file.name);
+}
+
+/** Validate (magic bytes), sanitise SVG and store an image. Used for user uploads and downloaded site logos. */
+export async function saveImageBuffer(ownerId: string, input: Buffer, name?: string): Promise<{ id: string; url: string }> {
+  if (input.length > MAX_UPLOAD_BYTES) throw badRequest("file_too_large", "Max 4 MB");
+  if (input.length === 0) throw badRequest("empty_file");
+  let data: Buffer = input;
   const kind = sniffImage(data);
   if (!kind) throw badRequest("unsupported_type", "PNG, JPG, WebP or SVG only");
   if (kind.ext === "svg") data = Buffer.from(sanitizeUploadedSvg(data.toString("utf8")), "utf8");
@@ -70,7 +77,7 @@ export async function saveUpload(ownerId: string, file: File): Promise<{ id: str
       mime: kind.mime,
       ext: kind.ext,
       size: data.length,
-      originalName: file.name ? file.name.slice(0, 200) : undefined,
+      originalName: name ? name.slice(0, 200) : undefined,
       createdAt: nowIso(),
     });
   });

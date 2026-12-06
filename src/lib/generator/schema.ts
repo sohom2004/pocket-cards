@@ -115,6 +115,7 @@ export const GenerateRequestSchema = z.object({
   customPrompt: short(1000).optional(),
   variants: z.number().int().min(1).max(4).optional(),
   seed: z.number().int().min(0).max(2147483647).optional(),
+  useSiteLogo: z.boolean().optional(),
   avoid: z.array(z.string().max(120)).max(60).optional(),
 });
 

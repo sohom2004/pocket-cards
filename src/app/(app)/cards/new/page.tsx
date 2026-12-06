@@ -5,11 +5,12 @@ import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { FORMATS, type FormatId } from "@/lib/catalog";
-import type { GenerateRequest, GenerateResponse, Orientation } from "@/lib/types";
+import type { BrandProfile, GenerateRequest, GenerateResponse, Orientation } from "@/lib/types";
 import { api, ApiError, errorMessage } from "@/lib/client/api";
 import { extractDominantColors } from "@/lib/client/color";
 import { useSession, useToast } from "@/components/providers";
 import { Card3D, CardFit } from "@/components/card/Card3D";
+import { BrandPanel } from "@/components/cards/BrandPanel";
 import { Field, Segmented, Spinner, Switch } from "@/components/ui";
 import { IconArrowRight, IconCheck, IconChevronLeft, IconClose, IconGem, IconImage, IconLock, IconSparkle, IconUpload, IconWand } from "@/components/icons";
 
@@ -51,16 +52,25 @@ export default function NewCardPage() {
   // step 1
   const [website, setWebsite] = useState("");
   const [description, setDescription] = useState("");
+  // brand analysis of the website
+  const [brand, setBrand] = useState<BrandProfile | null>(null);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [brandError, setBrandError] = useState<string | null>(null);
+  const [analyzedFor, setAnalyzedFor] = useState("");
+  const [useSiteLogo, setUseSiteLogo] = useState(true);
   // step 2
   const [logo, setLogo] = useState<Upload | null>(null);
   const [reference, setReference] = useState<Upload | null>(null);
   const [assets, setAssets] = useState<Upload[]>([]);
   const [colors, setColors] = useState<string[]>([]);
   const [uploading, setUploading] = useState<string | null>(null);
-  const [name, setName] = useState(user?.name ?? "");
+  // null = untouched: show the signed-in user's name once the session has loaded.
+  const [nameInput, setName] = useState<string | null>(null);
+  const name = nameInput ?? user?.name ?? "";
   const [title, setTitle] = useState("");
   const [company, setCompany] = useState("");
-  const [email, setEmail] = useState(user?.email ?? "");
+  const [emailInput, setEmail] = useState<string | null>(null);
+  const email = emailInput ?? user?.email ?? "";
   const [phone, setPhone] = useState("");
   // step 3
   const [format, setFormat] = useState<FormatId | "auto">("auto");
@@ -112,6 +122,34 @@ export default function NewCardPage() {
     if (up) setAssets((a) => [...a, up].slice(0, 4));
   };
 
+  const SITE_LOGO_NAME = "Logo from your website";
+  const applySiteLogo = (b: BrandProfile | null, on: boolean) => {
+    if (!b?.logoUrl) return;
+    if (on) setLogo((cur) => cur ?? { url: b.logoUrl!, name: SITE_LOGO_NAME });
+    else setLogo((cur) => (cur?.url === b.logoUrl ? null : cur));
+  };
+
+  /** Read the website's logo, colours and fonts (cached server-side, so generating afterwards reuses it). */
+  const analyze = async () => {
+    const site = website.trim();
+    if (site.length < 4 || site === analyzedFor || analyzing) return;
+    setAnalyzing(true);
+    setBrandError(null);
+    setAnalyzedFor(site);
+    try {
+      const b = await api.brand(site);
+      setBrand(b);
+      if (b.name && !company.trim()) setCompany(b.name);
+      if (useSiteLogo) applySiteLogo(b, true);
+      if (!reference && b.colors.palette.length) setColors(b.colors.palette.slice(0, 5));
+    } catch (e) {
+      setBrand(null);
+      setBrandError(errorMessage(e));
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
   const canContinue = step === 0 ? website.trim().length > 3 || description.trim().length > 8 : step === 1 ? name.trim().length > 0 : !custom || customPrompt.trim().length > 4;
 
   const fingerprint = (v: GenerateResponse["variants"][number]) => `${v.spec.layout}|${v.spec.background.effect}|${v.spec.typography}`;
@@ -142,6 +180,8 @@ export default function NewCardPage() {
         animated: motionPref === "auto" ? undefined : motionPref === "animated",
       },
       customPrompt: useCustom ? customPrompt.trim() : undefined,
+      // Only let the server add the site's logo when the user hasn't turned it off or removed it.
+      useSiteLogo: useSiteLogo && (!brand?.logoUrl || logo?.url === brand.logoUrl),
       variants: 3,
       seed: Math.floor(Math.random() * 2147483647),
       avoid: previous ? previous.variants.map(fingerprint) : undefined,
@@ -208,9 +248,41 @@ export default function NewCardPage() {
               <h2 id="s1" className="text-[20px] font-semibold">Tell us about your business</h2>
               <p className="text-2 mt-1.5 text-[14.5px] leading-relaxed">Give a website, a description, or both. We read it to choose colours, type and tone.</p>
               <div className="mt-6 flex flex-col gap-5">
-                <Field label="Website" hint="We read the page title, description, colours and logo.">
-                  <input className="input" type="url" inputMode="url" placeholder="yourcompany.com" value={website} onChange={(e) => setWebsite(e.target.value)} autoComplete="url" />
+                <Field label="Website" hint="We read its logo, brand colours, fonts and overall look, and design to match.">
+                  <div className="flex gap-2">
+                    <input
+                      className="input min-w-0 flex-1"
+                      type="url"
+                      inputMode="url"
+                      placeholder="yourcompany.com"
+                      value={website}
+                      onChange={(e) => setWebsite(e.target.value)}
+                      onBlur={analyze}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          analyze();
+                        }
+                      }}
+                      autoComplete="url"
+                    />
+                    <button type="button" className="btn flex-none" onClick={analyze} disabled={website.trim().length < 4 || analyzing || website.trim() === analyzedFor}>
+                      {analyzing ? <Spinner /> : <IconSparkle />}Analyze
+                    </button>
+                  </div>
                 </Field>
+                {(analyzing || brand || brandError) && (
+                  <BrandPanel
+                    brand={brand}
+                    analyzing={analyzing}
+                    error={brandError}
+                    useLogo={useSiteLogo}
+                    onUseLogo={(v) => {
+                      setUseSiteLogo(v);
+                      applySiteLogo(brand, v);
+                    }}
+                  />
+                )}
                 <Field label="Description" hint="What you do, who you serve, and the feeling the card should give.">
                   <textarea className="input" rows={4} maxLength={800} placeholder="Boutique architecture studio in Lisbon. Calm, precise, materials-led. Mostly residential clients." value={description} onChange={(e) => setDescription(e.target.value)} />
                 </Field>
@@ -370,7 +442,17 @@ export default function NewCardPage() {
         <div className="mt-7 flex items-center justify-between gap-3">
           <button type="button" className="btn btn-ghost" onClick={() => setStep((s) => Math.max(0, s - 1))} disabled={step === 0}><IconChevronLeft />Back</button>
           {step < 2 ? (
-            <button type="button" className="btn btn-primary" onClick={() => setStep((s) => s + 1)} disabled={!canContinue || uploading !== null}>Continue<IconArrowRight /></button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                if (step === 0) analyze();
+                setStep((s) => s + 1);
+              }}
+              disabled={!canContinue || uploading !== null}
+            >
+              Continue<IconArrowRight />
+            </button>
           ) : (
             <button type="button" className="btn btn-primary btn-lg" onClick={() => generate(false)} disabled={!canContinue}><IconSparkle />Generate Designs</button>
           )}

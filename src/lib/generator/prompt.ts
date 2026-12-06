@@ -94,6 +94,18 @@ export function buildUserPrompt({ req, site, variants, hasImage, custom }: Promp
       site.colors.length && `brand colours found: ${site.colors.join(", ")}`,
       site.fonts.length && `fonts used on the site: ${site.fonts.join(", ")} (pick the closest typography: serif→serif sets, mono→mono sets, geometric/grotesk→sans sets)`,
       site.scheme && `overall look of the site: ${site.scheme}`,
+      site.brand &&
+        `design roles on the site: ${[
+          site.brand.background && `page background ${site.brand.background}`,
+          site.brand.text && `text ${site.brand.text}`,
+          site.brand.primary && `primary/button colour ${site.brand.primary}`,
+          site.brand.secondary && `secondary ${site.brand.secondary}`,
+          site.brand.headingFont && `heading font "${site.brand.headingFont}"`,
+          site.brand.bodyFont && `body font "${site.brand.bodyFont}"`,
+          site.brand.corners && `${site.brand.corners} corners`,
+        ]
+          .filter(Boolean)
+          .join(", ")}. Variant 1 should mirror these roles closely (palette.background = page background, palette.ink = text, palette.accent = primary); the others may reinterpret them.`,
       site.emails.length && `emails on site: ${site.emails.join(", ")}`,
       site.phones.length && `phones on site: ${site.phones.join(", ")}`,
       site.text && `page text: ${site.text.slice(0, 900)}`,

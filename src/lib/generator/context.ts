@@ -30,6 +30,18 @@ export interface SiteContext {
   fonts: string[];
   /** Whether the site's look is predominantly dark or light (best guess from its CSS backgrounds). */
   scheme?: "dark" | "light";
+  /** Role-based design tokens, set by the brand analyser (brand.ts). */
+  brand?: BrandTokens;
+}
+
+export interface BrandTokens {
+  background?: string;
+  text?: string;
+  primary?: string;
+  secondary?: string;
+  headingFont?: string;
+  bodyFont?: string;
+  corners?: "sharp" | "soft" | "round";
 }
 
 const SOCIAL_HOSTS: Array<[RegExp, SocialLink["platform"]]> = [
@@ -122,6 +134,12 @@ export async function assertPublicUrl(u: URL): Promise<void> {
 
 /** fetch() with SSRF checks on every redirect hop, timeout and byte cap. Returns text. */
 export async function safeFetchText(start: URL, accept = "text/html,application/xhtml+xml"): Promise<{ url: URL; body: string; contentType: string }> {
+  const { url, bytes, contentType } = await safeFetchBytes(start, accept, MAX_BYTES);
+  return { url, body: new TextDecoder("utf-8", { fatal: false }).decode(bytes), contentType };
+}
+
+/** Same guards as safeFetchText, returning raw bytes (used for logo images). */
+export async function safeFetchBytes(start: URL, accept: string, max: number): Promise<{ url: URL; bytes: Uint8Array; contentType: string }> {
   const signal = AbortSignal.timeout(TIMEOUT_MS);
   let url = start;
   for (let hop = 0; hop < 5; hop++) {
@@ -143,14 +161,14 @@ export async function safeFetchText(start: URL, accept = "text/html,application/
       throw new Error(`Website responded ${res.status}`);
     }
     const contentType = res.headers.get("content-type") ?? "";
-    const body = await readCapped(res, MAX_BYTES);
-    return { url, body, contentType };
+    const bytes = await readCapped(res, max);
+    return { url, bytes, contentType };
   }
   throw new Error("Too many redirects");
 }
 
-async function readCapped(res: Response, max: number): Promise<string> {
-  if (!res.body) return "";
+async function readCapped(res: Response, max: number): Promise<Uint8Array> {
+  if (!res.body) return new Uint8Array(0);
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -169,12 +187,12 @@ async function readCapped(res: Response, max: number): Promise<string> {
     off += take;
     if (off >= buf.length) break;
   }
-  return new TextDecoder("utf-8", { fatal: false }).decode(buf);
+  return buf;
 }
 
 /* ------------------------------ extraction ------------------------------ */
 
-const attr = (tag: string, name: string): string | undefined => {
+export const attr = (tag: string, name: string): string | undefined => {
   const m = tag.match(new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i"));
   const v = m ? (m[1] ?? m[2] ?? m[3]) : undefined;
   return v !== undefined ? decodeEntities(v).trim() : undefined;
@@ -192,7 +210,7 @@ function metaContent(html: string, key: string): string | undefined {
   return undefined;
 }
 
-function absolutise(href: string | undefined, base: URL): string | undefined {
+export function absolutise(href: string | undefined, base: URL): string | undefined {
   if (!href) return undefined;
   try {
     const u = new URL(href, base);
@@ -217,7 +235,7 @@ export function extractVisibleText(html: string, max = 1500): string {
 }
 
 /** All CSS on the page: <style> blocks, style="" attributes, plus any fetched external stylesheets. */
-function collectCss(html: string, extraCss = ""): string {
+export function collectCss(html: string, extraCss = ""): string {
   const sources: string[] = [];
   for (const m of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)) sources.push(m[1]);
   for (const m of html.matchAll(/\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) sources.push(m[1] ?? m[2] ?? "");
@@ -394,8 +412,8 @@ function stylesheetUrls(html: string, base: URL, max = 4): URL[] {
   return out;
 }
 
-/** Fetch and analyse a website. Throws on network / policy errors. */
-export async function fetchSiteContext(website: string): Promise<SiteContext> {
+/** Fetch a website's HTML plus its linked stylesheets. Throws on network / policy errors. */
+export async function fetchSitePage(website: string): Promise<{ url: URL; html: string; css: string }> {
   const u = normaliseUrl(website);
   if (!u) throw new Error("Invalid website URL");
   const { url, body, contentType } = await safeFetchText(u);
@@ -404,5 +422,11 @@ export async function fetchSiteContext(website: string): Promise<SiteContext> {
   const sheets = await Promise.all(
     stylesheetUrls(body, url).map((s) => safeFetchText(s, "text/css,*/*;q=0.1").then((r) => r.body).catch(() => "")),
   );
-  return extractContext(body, url, sheets.join("\n"));
+  return { url, html: body, css: sheets.join("\n") };
+}
+
+/** Fetch and analyse a website. Throws on network / policy errors. */
+export async function fetchSiteContext(website: string): Promise<SiteContext> {
+  const { url, html, css } = await fetchSitePage(website);
+  return extractContext(html, url, css);
 }

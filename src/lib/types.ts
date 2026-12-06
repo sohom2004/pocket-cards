@@ -202,10 +202,36 @@ export interface GenerateRequest {
   customPrompt?: string;
   /** Number of variants to return (1..4, default 3). */
   variants?: number;
+  /** Put the logo found on the website on the card when no logo was uploaded (default true). */
+  useSiteLogo?: boolean;
   /** Random seed; send a new one for "More variations" so results differ. */
   seed?: number;
   /** Fingerprints ("layout|effect|typography") of designs already shown, so new ones don't repeat them. */
   avoid?: string[];
+}
+
+/** What the brand analyser learned from a company website. */
+export interface BrandProfile {
+  website: string;
+  name?: string;
+  summary?: string;
+  /** Local copy of the company logo (/api/files/...), if one was found and downloaded. */
+  logoUrl?: string;
+  /** Where the logo came from: page header, structured data, or the site icon. */
+  logoSource?: "header" | "schema" | "icon";
+  colors: {
+    /** Page background, body text, and main brand/button colour, as used on the site. */
+    background?: string;
+    text?: string;
+    primary?: string;
+    secondary?: string;
+    /** Other brand colours found, most used first. */
+    palette: string[];
+  };
+  fonts: { heading?: string; body?: string; all: string[] };
+  scheme?: "dark" | "light";
+  /** Corner style of the site's buttons/cards. */
+  corners?: "sharp" | "soft" | "round";
 }
 
 export interface GenerateResponse {
@@ -213,7 +239,7 @@ export interface GenerateResponse {
   /** "llm" when a model produced it, "fallback" when the offline heuristic generator did. */
   source: "llm" | "fallback";
   /** Business context that was extracted from the website, for display. */
-  context?: { title?: string; summary?: string; colors?: string[]; logoUrl?: string };
+  context?: { title?: string; summary?: string; colors?: string[]; logoUrl?: string; brand?: BrandProfile };
   warnings?: string[];
 }
 
