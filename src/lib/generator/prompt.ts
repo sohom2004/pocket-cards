@@ -113,6 +113,7 @@ export function buildUserPrompt({ req, site, variants, hasImage, custom }: Promp
     ].filter(Boolean);
     if (pref.length) lines.push(`Required: ${pref.join("; ")}.`);
   }
+  if (req.avoid?.length) lines.push(`The user already saw these designs (layout|effect|typography) and wants NEW ones — every variant must use a different layout+effect+typography combination and a noticeably different palette: ${req.avoid.slice(0, 30).join(", ")}.`);
   if (custom && req.customPrompt) lines.push(customPromptSection(req.customPrompt, p?.orientation ?? "landscape"));
   lines.push(`Return JSON only.`);
   return lines.join("\n\n");

@@ -65,6 +65,28 @@ export function Providers({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // If the account changes in another tab (sign in/out/switch), this tab's data is stale:
+  // re-check the session when the tab regains focus and reload on a different account.
+  const userId = user === undefined ? undefined : (user?.id ?? null);
+  useEffect(() => {
+    if (userId === undefined) return;
+    const check = () => {
+      if (document.visibilityState !== "visible") return;
+      api.auth
+        .me()
+        .then((u) => {
+          if ((u?.id ?? null) !== userId) window.location.reload();
+        })
+        .catch(() => {});
+    };
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("focus", check);
+    return () => {
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("focus", check);
+    };
+  }, [userId]);
+
   const toast = useCallback((message: string, tone: ToastTone = "default") => {
     const id = nextId.current++;
     setToasts((t) => [...t.slice(-2), { id, message, tone }]);

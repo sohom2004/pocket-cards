@@ -202,6 +202,10 @@ export interface GenerateRequest {
   customPrompt?: string;
   /** Number of variants to return (1..4, default 3). */
   variants?: number;
+  /** Random seed; send a new one for "More variations" so results differ. */
+  seed?: number;
+  /** Fingerprints ("layout|effect|typography") of designs already shown, so new ones don't repeat them. */
+  avoid?: string[];
 }
 
 export interface GenerateResponse {

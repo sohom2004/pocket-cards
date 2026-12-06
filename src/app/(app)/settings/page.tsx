@@ -1,6 +1,5 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { HOLDER_SLOT_SIZE, type UserSettings } from "@/lib/types";
 import { api, errorMessage } from "@/lib/client/api";
@@ -24,7 +23,6 @@ function Section({ icon, title, children, description }: { icon: React.ReactNode
 }
 
 export default function SettingsPage() {
-  const router = useRouter();
   const toast = useToast();
   const { user, setUser, refresh } = useSession();
   const [settings, setSettings] = useState<UserSettings | null>(null);
@@ -103,7 +101,9 @@ export default function SettingsPage() {
       await api.auth.logout();
     } finally {
       setUser(null);
-      router.replace("/");
+      // Full navigation so nothing from this account stays in the client cache.
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a hard reload is intended: it clears the previous account's client state
+      window.location.assign("/");
     }
   };
 

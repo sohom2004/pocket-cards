@@ -70,6 +70,7 @@ export default function NewCardPage() {
   const [customPrompt, setCustomPrompt] = useState("");
   // results
   const [generating, setGenerating] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [result, setResult] = useState<GenerateResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState<number | null>(null);
@@ -113,8 +114,16 @@ export default function NewCardPage() {
 
   const canContinue = step === 0 ? website.trim().length > 3 || description.trim().length > 8 : step === 1 ? name.trim().length > 0 : !custom || customPrompt.trim().length > 4;
 
-  const generate = async () => {
-    setGenerating(true);
+  const fingerprint = (v: GenerateResponse["variants"][number]) => `${v.spec.layout}|${v.spec.background.effect}|${v.spec.typography}`;
+
+  /** more=false starts fresh; more=true keeps the current designs and appends new, different ones. */
+  const generate = async (more = false) => {
+    const previous = more ? result : null;
+    if (more) setLoadingMore(true);
+    else {
+      setGenerating(true);
+      setResult(null);
+    }
     setError(null);
     setStep(3);
     const useCustom = custom && !!user?.premium;
@@ -134,14 +143,27 @@ export default function NewCardPage() {
       },
       customPrompt: useCustom ? customPrompt.trim() : undefined,
       variants: 3,
+      seed: Math.floor(Math.random() * 2147483647),
+      avoid: previous ? previous.variants.map(fingerprint) : undefined,
     };
     try {
-      setResult(await api.generate(body));
+      const next = await api.generate(body);
+      if (previous) {
+        const seen = new Set(previous.variants.map(fingerprint));
+        const fresh = next.variants.filter((v) => !seen.has(fingerprint(v)));
+        if (!fresh.length) toast("No new combinations left for these inputs. Try changing the description or preferences.");
+        setResult({ ...next, variants: [...previous.variants, ...fresh] });
+      } else {
+        setResult(next);
+      }
     } catch (e) {
-      setResult(null);
-      setError(e instanceof ApiError && e.status === 403 ? "Custom designs need Premium. Turn it on in Settings, or switch off Custom Design." : errorMessage(e));
+      if (!previous) setResult(null);
+      const msg = e instanceof ApiError && e.status === 403 ? "Custom designs need Premium. Turn it on in Settings, or switch off Custom Design." : errorMessage(e);
+      if (previous) toast(msg, "danger");
+      else setError(msg);
     } finally {
       setGenerating(false);
+      setLoadingMore(false);
     }
   };
 
@@ -308,7 +330,7 @@ export default function NewCardPage() {
                 <div className="panel max-w-[520px] p-7">
                   <h2 className="text-[19px] font-semibold">We couldn&rsquo;t generate designs</h2>
                   <p className="text-2 mt-2 text-[15px] leading-relaxed">{error}</p>
-                  <div className="mt-5 flex gap-2.5"><button type="button" className="btn btn-primary" onClick={generate}>Try Again</button><button type="button" className="btn" onClick={() => setStep(2)}>Back</button></div>
+                  <div className="mt-5 flex gap-2.5"><button type="button" className="btn btn-primary" onClick={() => generate(false)}>Try Again</button><button type="button" className="btn" onClick={() => setStep(2)}>Back</button></div>
                 </div>
               )}
               {!generating && result && (
@@ -320,7 +342,7 @@ export default function NewCardPage() {
                   {result.context?.title && <p className="text-3 -mt-5 mb-7 text-[13px]">Based on “{result.context.title}”{result.context.summary ? ` — ${result.context.summary.slice(0, 140)}` : ""}</p>}
                   <ul className="grid gap-x-6 gap-y-10 md:grid-cols-3">
                     {result.variants.map((v, i) => (
-                      <motion.li key={i} initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ type: "spring", stiffness: 240, damping: 26, delay: i * 0.09 }} className="flex flex-col">
+                      <motion.li key={i} initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ type: "spring", stiffness: 240, damping: 26, delay: (i % 3) * 0.09 }} className="flex flex-col">
                         <CardFit spec={v.spec} aspect="16 / 11"><Card3D spec={v.spec} flipOnClick /></CardFit>
                         <h2 className="mt-6 text-[17px] font-semibold">{v.name}</h2>
                         <p className="text-2 mt-1.5 flex-1 text-[14px] leading-relaxed">{v.rationale}</p>
@@ -328,9 +350,13 @@ export default function NewCardPage() {
                       </motion.li>
                     ))}
                   </ul>
+                  {loadingMore && (
+                    <div className="mt-10 grid gap-6 md:grid-cols-3" aria-label="Generating more variations">{[0, 1, 2].map((i) => <div key={i} className="skeleton rounded-[18px]" style={{ aspectRatio: "1.586", animationDelay: `${i * 0.15}s` }} />)}</div>
+                  )}
                   {result.warnings && result.warnings.length > 0 && <p className="text-3 mt-8 text-[12.5px]">{result.warnings.join(" ")}</p>}
                   <div className="mt-10 flex flex-wrap gap-2.5">
-                    <button type="button" className="btn" onClick={generate}><IconWand />Regenerate</button>
+                    <button type="button" className="btn" onClick={() => generate(true)} disabled={loadingMore}>{loadingMore ? <Spinner /> : <IconWand />}More Variations</button>
+                    <button type="button" className="btn btn-ghost" onClick={() => generate(false)} disabled={loadingMore}>Start Over</button>
                     <button type="button" className="btn btn-ghost" onClick={() => setStep(2)}><IconChevronLeft />Change Inputs</button>
                   </div>
                 </>
@@ -346,7 +372,7 @@ export default function NewCardPage() {
           {step < 2 ? (
             <button type="button" className="btn btn-primary" onClick={() => setStep((s) => s + 1)} disabled={!canContinue || uploading !== null}>Continue<IconArrowRight /></button>
           ) : (
-            <button type="button" className="btn btn-primary btn-lg" onClick={generate} disabled={!canContinue}><IconSparkle />Generate Designs</button>
+            <button type="button" className="btn btn-primary btn-lg" onClick={() => generate(false)} disabled={!canContinue}><IconSparkle />Generate Designs</button>
           )}
         </div>
       )}

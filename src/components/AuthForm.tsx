@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { api, errorMessage } from "@/lib/client/api";
 import { useSession } from "@/components/providers";
@@ -13,7 +13,6 @@ import { HERO_SPECS } from "@/components/landing/hero-specs";
 const safeNext = (n: string | null) => (n && n.startsWith("/") && !n.startsWith("//") ? n : "/holder");
 
 export function AuthForm({ mode }: { mode: "login" | "signup" }) {
-  const router = useRouter();
   const params = useSearchParams();
   const next = safeNext(params.get("next"));
   const { setUser } = useSession();
@@ -32,7 +31,8 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
     try {
       const user = signup ? await api.auth.signup({ name: name.trim(), email: email.trim(), password }) : await api.auth.login({ email: email.trim(), password });
       setUser(user);
-      router.replace(next);
+      // Full navigation: drops the client router cache and any page state from a previous account.
+      window.location.assign(next);
     } catch (err) {
       setError(errorMessage(err));
       setBusy(false);

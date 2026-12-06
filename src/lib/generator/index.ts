@@ -119,7 +119,8 @@ async function runLlm(cfg: LlmConfig, req: GenerateRequest, site: SiteContext | 
     { role: "system", content: buildSystemPrompt({ hasImage, custom }) },
     userMessage(buildUserPrompt({ req, site, variants: n, hasImage, custom }), image),
   ];
-  const first = await chat(cfg, messages, { json: true, maxTokens: custom ? 6000 : 3000 });
+  // "More variations" requests run hotter so the model explores further from earlier results.
+  const first = await chat(cfg, messages, { json: true, temperature: req.avoid?.length ? 1 : undefined, maxTokens: custom ? 6000 : 3000 });
   const attempt = parse(first);
   if (attempt.ok) return attempt.data;
 

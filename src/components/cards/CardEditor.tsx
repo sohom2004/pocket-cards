@@ -290,18 +290,18 @@ export function CardEditor({ id }: { id: string }) {
                   {(c.socials ?? []).length < 6 && <button type="button" className="btn btn-sm mt-3 !min-h-11" onClick={() => setContent({ socials: [...(c.socials ?? []), { platform: "linkedin", url: "" }] })}><IconPlus />Add Link</button>}
                 </Group>
                 <Group title="Images">
-                  <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,15.5rem),1fr))]">
                     {(["logo", "avatar"] as const).map((k) => {
                       const url = k === "logo" ? c.logoUrl : c.avatarUrl;
                       return (
-                        <div key={k} className="flex items-center gap-3 rounded-2xl border border-white/8 bg-white/[0.03] p-2.5">
+                        <div key={k} className="flex min-w-0 items-center gap-3 overflow-hidden rounded-2xl border border-white/8 bg-white/[0.03] p-2.5">
                           <div className="grid size-14 flex-none place-items-center overflow-hidden rounded-xl border border-white/10 bg-white/5">
                             {/* eslint-disable-next-line @next/next/no-img-element */}
                             {url ? <img src={url} alt="" className="size-full object-contain" /> : uploading === k ? <Spinner /> : <IconUpload className="text-[var(--text-3)]" />}
                           </div>
                           <div className="min-w-0 flex-1">
                             <p className="text-[13.5px] font-semibold">{k === "logo" ? "Logo" : "Photo"}</p>
-                            <div className="mt-1 flex gap-1.5">
+                            <div className="mt-1 flex flex-wrap gap-1.5">
                               <button type="button" className="btn btn-sm !min-h-9 !px-3" onClick={() => pickFile(k)}>{url ? "Replace" : "Upload"}</button>
                               {url && <button type="button" className="btn btn-sm btn-ghost !min-h-9 !px-2.5" onClick={() => setContent(k === "logo" ? { logoUrl: undefined } : { avatarUrl: undefined })}>Remove</button>}
                             </div>

@@ -210,7 +210,7 @@ export function fallbackVariants(req: GenerateRequest, site: SiteContext | null,
   const moods = detectMoods(text);
   const mood = moods[0];
   const alt = moods[1];
-  const seed = hashString(`${text}|${req.website ?? ""}|${req.content?.name ?? ""}`);
+  const seed = hashString(`${text}|${req.website ?? ""}|${req.content?.name ?? ""}|${req.seed ?? ""}`);
 
   // Brand colours: user's reference colours win, then site theme / CSS colours.
   const brand = [...(req.referenceColors ?? []), ...(site?.colors ?? [])]
@@ -224,9 +224,10 @@ export function fallbackVariants(req: GenerateRequest, site: SiteContext | null,
     shapes = matched.length ? [matched[0]] : rotate(BUILTIN_SHAPES, seed % BUILTIN_SHAPES.length);
   }
 
-  const used = new Set<string>();
+  // Designs already shown to the user (from "More variations") are skipped.
+  const used = new Set<string>(req.avoid ?? []);
   const out: FallbackVariant[] = [];
-  for (let i = 0; out.length < n && i < n * 6; i++) {
+  for (let i = 0; out.length < n && i < n * 24; i++) {
     const m = i % 3 === 2 && alt ? alt : mood;
     const k = (seed + i) >>> 0;
     // Each list rotates by one per variant from a seed-dependent offset → distinct combos.
