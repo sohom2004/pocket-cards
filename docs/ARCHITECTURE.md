@@ -26,6 +26,12 @@ Local JSON store at `data/db.json` (gitignored) behind a repository module
 atomically (tmp file + rename). Swappable later for Postgres via the same functions.
 Uploads saved to `data/uploads/<id>.<ext>`, served by `GET /api/files/[id]`.
 
+**Hosted (Vercel):** when `SUPABASE_URL` + `SUPABASE_SECRET_KEY` are set, the same `readDb()` /
+`mutate()` API stores the document in Supabase (`public.pocket_cards_state`, one jsonb row) with
+optimistic versioned writes, so concurrent serverless instances retry instead of overwriting each
+other, and uploads go to a private Storage bucket (`src/lib/server/supabase.ts`, schema in
+`supabase/migrations/`). Rate limits and the LLM queue are per instance in that setup.
+
 ## Auth
 
 Email + password (scrypt via node:crypto). Login/signup/forgot/reset are rate-limited in memory (`src/lib/server/ratelimit.ts`). Session = random token in an httpOnly cookie

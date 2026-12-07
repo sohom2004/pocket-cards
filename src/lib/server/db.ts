@@ -10,6 +10,7 @@
 import { randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { ensureState, readState, supabaseConfig, writeState, type SupabaseConfig } from "./supabase";
 import type { Card, HolderEntry, PublicUser, PublishedDesign } from "../types";
 
 export interface UserRecord extends PublicUser {
@@ -149,8 +150,58 @@ async function atomicWrite(file: string, contents: string): Promise<void> {
   }
 }
 
+/* ------------------------------ Supabase backend ------------------------------ */
+
+interface RemoteCache {
+  data: DbShape;
+  version: number;
+  at: number;
+  queue: Promise<unknown>;
+}
+const rg = globalThis as typeof globalThis & { __pocketCardsRemote?: RemoteCache };
+/** Reads within this window reuse the last copy (one request often reads several times). */
+const REMOTE_TTL_MS = 1500;
+
+const toShape = (doc: unknown): DbShape => ({ ...empty(), ...((doc && typeof doc === "object" ? doc : {}) as Partial<DbShape>), version: 1 });
+
+async function remoteLoad(cfg: SupabaseConfig, fresh: boolean): Promise<{ data: DbShape; version: number }> {
+  const c = rg.__pocketCardsRemote;
+  if (!fresh && c && Date.now() - c.at < REMOTE_TTL_MS) return c;
+  let row = await readState(cfg);
+  if (!row) {
+    await ensureState(cfg, empty());
+    row = (await readState(cfg)) ?? { doc: empty(), version: 0 };
+  }
+  const next = { data: toShape(row.doc), version: row.version, at: Date.now(), queue: c?.queue ?? Promise.resolve() };
+  rg.__pocketCardsRemote = next;
+  return next;
+}
+
+function remoteMutate<T>(cfg: SupabaseConfig, fn: (db: DbShape) => T | Promise<T>): Promise<T> {
+  const run = async () => {
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const { data, version } = await remoteLoad(cfg, true);
+      const draft = structuredClone(data);
+      const result = await fn(draft);
+      if (await writeState(cfg, draft, version)) {
+        rg.__pocketCardsRemote = { data: draft, version: version + 1, at: Date.now(), queue: rg.__pocketCardsRemote?.queue ?? Promise.resolve() };
+        return result;
+      }
+      // Another instance saved first: re-read and apply the change again.
+      await sleep(40 * (attempt + 1) + Math.random() * 60);
+    }
+    throw new Error("Could not save: too many concurrent updates, please retry");
+  };
+  const holder = (rg.__pocketCardsRemote ??= { data: empty(), version: -1, at: 0, queue: Promise.resolve() });
+  const p = holder.queue.then(run, run);
+  holder.queue = p.catch(() => {});
+  return p;
+}
+
 /** Read the current state. Treat the result as read-only; use mutate() to change it. */
 export async function readDb(): Promise<Readonly<DbShape>> {
+  const cfg = supabaseConfig();
+  if (cfg) return (await remoteLoad(cfg, false)).data;
   return load(store());
 }
 
@@ -159,6 +210,8 @@ export async function readDb(): Promise<Readonly<DbShape>> {
  * is persisted. Calls are serialised in order of invocation.
  */
 export function mutate<T>(fn: (db: DbShape) => T | Promise<T>): Promise<T> {
+  const cfg = supabaseConfig();
+  if (cfg) return remoteMutate(cfg, fn);
   const s = store();
   const run = async () => {
     const current = await load(s);
@@ -176,6 +229,7 @@ export function mutate<T>(fn: (db: DbShape) => T | Promise<T>): Promise<T> {
 /** Test helper: drop the in-memory cache so the next read hits disk. */
 export function __resetDbCache(): void {
   delete g.__pocketCardsStore;
+  delete rg.__pocketCardsRemote;
 }
 
 export const nowIso = () => new Date().toISOString();

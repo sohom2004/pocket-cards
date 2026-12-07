@@ -7,6 +7,7 @@ import { looksMalicious, sanitizeSvg, decodeEntities } from "../generator/saniti
 import { mutate, nowIso, readDb, uploadsDir } from "./db";
 import { badRequest } from "./http";
 import { newId } from "./ids";
+import { getObject, putObject, supabaseConfig } from "./supabase";
 
 export const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
 export const UPLOAD_ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
@@ -68,8 +69,12 @@ export async function saveImageBuffer(ownerId: string, input: Buffer, name?: str
   if (!kind) throw badRequest("unsupported_type", "PNG, JPG, WebP or SVG only");
   if (kind.ext === "svg") data = Buffer.from(sanitizeUploadedSvg(data.toString("utf8")), "utf8");
   const id = newId();
-  await fs.mkdir(uploadsDir(), { recursive: true });
-  await fs.writeFile(path.join(uploadsDir(), `${id}.${kind.ext}`), data);
+  const cfg = supabaseConfig();
+  if (cfg) await putObject(cfg, `${id}.${kind.ext}`, data, kind.mime);
+  else {
+    await fs.mkdir(uploadsDir(), { recursive: true });
+    await fs.writeFile(path.join(uploadsDir(), `${id}.${kind.ext}`), data);
+  }
   await mutate((db) => {
     db.uploads.push({
       id,
@@ -98,7 +103,9 @@ export async function readUpload(id: string): Promise<{ data: Buffer; mime: stri
   const meta = await getUploadMeta(id);
   if (!meta) return null;
   try {
-    return { data: await fs.readFile(uploadPath(meta)), mime: meta.mime };
+    const cfg = supabaseConfig();
+    const data = cfg ? await getObject(cfg, `${meta.id}.${meta.ext}`) : await fs.readFile(uploadPath(meta));
+    return data ? { data, mime: meta.mime } : null;
   } catch {
     return null;
   }
