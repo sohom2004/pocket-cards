@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { handOffCard } from "@/lib/client/card-handoff";
 import { AnimatePresence, motion } from "motion/react";
 import { FORMATS, type FormatId } from "@/lib/catalog";
 import type { BrandProfile, GenerateRequest, GenerateResponse, Orientation } from "@/lib/types";
@@ -63,6 +64,10 @@ export default function NewCardPage() {
   const [reference, setReference] = useState<Upload | null>(null);
   const [assets, setAssets] = useState<Upload[]>([]);
   const [colors, setColors] = useState<string[]>([]);
+  // Where the brand colours came from, so a new website can replace its own but never an upload's.
+  const [colorsFrom, setColorsFrom] = useState<"site" | "upload" | null>(null);
+  // Company name that was filled in from the analysed website (replaced when the website changes).
+  const [autoCompany, setAutoCompany] = useState("");
   const [uploading, setUploading] = useState<string | null>(null);
   // null = untouched: show the signed-in user's name once the session has loaded.
   const [nameInput, setName] = useState<string | null>(null);
@@ -107,7 +112,10 @@ export default function NewCardPage() {
     const [up, cols] = await Promise.all([upload("logo", file), extractDominantColors(file, 4)]);
     if (up) {
       setLogo(up);
-      if (!reference) setColors(cols);
+      if (!reference) {
+        setColors(cols);
+        setColorsFrom("upload");
+      }
     }
   };
   const onReference = async (file: File) => {
@@ -115,6 +123,7 @@ export default function NewCardPage() {
     if (up) {
       setReference(up);
       setColors(cols);
+      setColorsFrom("upload");
     }
   };
   const onAsset = async (file: File) => {
@@ -130,18 +139,44 @@ export default function NewCardPage() {
   };
 
   /** Read the website's logo, colours and fonts (cached server-side, so generating afterwards reuses it). */
+  /** Drop everything that came from the previously analysed website (logo, colours, company). */
+  const forgetSite = () => {
+    applySiteLogo(brand, false);
+    if (colorsFrom === "site") {
+      setColors([]);
+      setColorsFrom(null);
+    }
+    if (autoCompany && company.trim() === autoCompany) setCompany("");
+    setAutoCompany("");
+    setBrand(null);
+    setBrandError(null);
+  };
+
   const analyze = async () => {
     const site = website.trim();
-    if (site.length < 4 || site === analyzedFor || analyzing) return;
+    if (site === analyzedFor || analyzing) return;
+    // Website changed (or was cleared): the old site's details must not leak into the new designs.
+    if (analyzedFor) forgetSite();
+    if (site.length < 4) {
+      setAnalyzedFor("");
+      return;
+    }
     setAnalyzing(true);
     setBrandError(null);
     setAnalyzedFor(site);
+    const companyNow = autoCompany && company.trim() === autoCompany ? "" : company.trim();
     try {
       const b = await api.brand(site);
       setBrand(b);
-      if (b.name && !company.trim()) setCompany(b.name);
+      if (b.name && !companyNow) {
+        setCompany(b.name);
+        setAutoCompany(b.name);
+      }
       if (useSiteLogo) applySiteLogo(b, true);
-      if (!reference && b.colors.palette.length) setColors(b.colors.palette.slice(0, 5));
+      if (!reference && colorsFrom !== "upload" && b.colors.palette.length) {
+        setColors(b.colors.palette.slice(0, 5));
+        setColorsFrom("site");
+      }
     } catch (e) {
       setBrand(null);
       setBrandError(errorMessage(e));
@@ -213,12 +248,19 @@ export default function NewCardPage() {
     setSaving(i);
     try {
       const card = await api.cards.create({ name: v.name, spec: v.spec });
+      handOffCard(card);
       router.push(`/cards/${card.id}`);
     } catch (e) {
       toast(errorMessage(e), "danger");
       setSaving(null);
     }
   };
+
+  // Load the editor's code while the user looks at the designs, so "Use This Design" opens it at once.
+  const hasResult = !!result;
+  useEffect(() => {
+    if (hasResult) router.prefetch("/cards/preview");
+  }, [hasResult, router]);
 
   return (
     <div className="mx-auto max-w-[1040px]">
@@ -308,7 +350,7 @@ export default function NewCardPage() {
                 <p className="text-2 mt-1.5 text-[14.5px]">All optional. PNG, JPG, WebP or SVG up to 4 MB.</p>
                 <div className="mt-6 flex flex-col gap-4">
                   <UploadTile label="Logo" hint="Transparent background works best." value={logo} onChange={setLogo} onFile={onLogo} busy={uploading === "logo"} />
-                  <UploadTile label="Reference image" hint="A card, photo or moodboard you like. We pick up its colours." value={reference} onChange={(v) => { setReference(v); if (!v) setColors([]); }} onFile={onReference} busy={uploading === "reference"} />
+                  <UploadTile label="Reference image" hint="A card, photo or moodboard you like. We pick up its colours." value={reference} onChange={(v) => { setReference(v); if (!v) { setColors([]); setColorsFrom(null); } }} onFile={onReference} busy={uploading === "reference"} />
                   {colors.length > 0 && (
                     <div>
                       <span className="field-label">Colours we found</span>

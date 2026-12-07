@@ -4,6 +4,7 @@
  */
 import { cardViewBox } from "../catalog";
 import type { CardPalette, CustomShape, Orientation } from "../types";
+import { artworkToPalette, tameArtwork } from "../custom-shape";
 import { hexToHsl, hslToHex, mix } from "./color";
 import { sanitizeSvg, validatePath } from "./sanitize";
 
@@ -22,20 +23,117 @@ export function customPromptSection(customPrompt: string, orientation: Orientati
     `CUSTOM SHAPE (premium). The user wants: "${customPrompt.slice(0, 400)}".`,
     `Set spec.format = "custom" and spec.orientation = "${orientation}". Add spec.customShape = { "path", "artwork", "description" }:`,
     `- path: ONE closed SVG path "d" outlining the card silhouette inside viewBox "0 0 ${w} ${h}" (x 0..${w}, y 0..${h}). Use absolute commands M L C Q A Z only, end with Z. Fill most of the box; keep a calm central area ≥ 55% wide for text. Max 2000 chars.`,
-    `- artwork: optional decorative SVG elements (no <svg> wrapper) in the same coordinates, drawn under the text. Allowed: g path rect circle ellipse line polyline polygon defs linearGradient radialGradient stop clipPath. Use palette hex colours, low opacity near the text area. No text, no images, no scripts, no external links.`,
+    `- artwork: optional decorative SVG elements (no <svg> wrapper) in the same coordinates, drawn under the text. Allowed: g path rect circle ellipse line polyline polygon defs linearGradient radialGradient stop clipPath. Use palette hex colours. No text, no images, no scripts, no external links.`,
+    `  ARTWORK RULES: the card text (name, title, contacts) is placed by the layout and always wins. Keep artwork to the edges, corners and the outline — never a big shape in the middle. ONE focal motif, drawn ONCE: never repeat the same icon, and never redraw the logo (it is already shown). No fake interface (no progress bars, control buttons, skeleton boxes, window chrome). Max ~25 elements; restraint looks premium.`,
+    `  Each variant must be a DIFFERENT idea (different silhouette and motif), not the same picture recoloured.`,
+    `  If the user names a background effect or colours (e.g. ripples, waves, marble, "my brand colours as gradients"), every variant must clearly show it: pick that background effect id and put the brand colours in palette.accent and palette.accent2.`,
     `- description: ≤ 8 words, e.g. "Microchip with gold pins".`,
   ].join("\n");
 }
 
+/**
+ * Outline of a path as polygons (curve end points only — plenty for a coverage estimate).
+ * Handles absolute and relative M L H V C S Q T A Z.
+ */
+function pathPolygons(d: string): Array<Array<[number, number]>> {
+  const tokens = d.match(/[a-zA-Z]|-?\d*\.?\d+(?:e[-+]?\d+)?/gi) ?? [];
+  const polys: Array<Array<[number, number]>> = [];
+  let cur: Array<[number, number]> = [];
+  let x = 0, y = 0, sx = 0, sy = 0, cmd = "", i = 0;
+  const num = () => parseFloat(tokens[i++] ?? "0");
+  const ARGS: Record<string, number> = { m: 2, l: 2, h: 1, v: 1, c: 6, s: 4, q: 4, t: 2, a: 7, z: 0 };
+  while (i < tokens.length) {
+    if (/[a-zA-Z]/.test(tokens[i])) cmd = tokens[i++];
+    const lc = cmd.toLowerCase();
+    const rel = cmd !== cmd.toUpperCase();
+    if (!(lc in ARGS)) return polys;
+    if (lc === "z") {
+      if (cur.length) polys.push(cur);
+      cur = [];
+      x = sx; y = sy;
+      continue;
+    }
+    const a = Array.from({ length: ARGS[lc] }, num);
+    if (a.some((n) => !Number.isFinite(n))) return polys;
+    const x0 = x, y0 = y;
+    if (lc === "h") x = rel ? x + a[0] : a[0];
+    else if (lc === "v") y = rel ? y + a[0] : a[0];
+    else {
+      // Curve control points approximate the bulge of the curve.
+      if (lc === "c" || lc === "s" || lc === "q") {
+        for (let k = 0; k + 2 < a.length; k += 2) cur.push([rel ? x0 + a[k] : a[k], rel ? y0 + a[k + 1] : a[k + 1]]);
+      }
+      const ex = a[a.length - 2], ey = a[a.length - 1];
+      x = rel ? x + ex : ex;
+      y = rel ? y + ey : ey;
+    }
+    if (lc === "m") {
+      if (cur.length) polys.push(cur);
+      cur = [];
+      sx = x; sy = y;
+      cmd = rel ? "l" : "L"; // implicit lineto after moveto
+    }
+    if (lc === "a") {
+      // Bulge the arc outward: a point off the chord midpoint by up to the radius.
+      const r = Math.min(Math.abs(a[0]), Math.abs(a[1]));
+      const mx = (x0 + x) / 2, my = (y0 + y) / 2, dx = x - x0, dy = y - y0, len = Math.hypot(dx, dy) || 1;
+      const side = a[4] ? 1 : -1;
+      const bulge = Math.min(r, len / 2);
+      cur.push([mx - (dy / len) * bulge * side, my + (dx / len) * bulge * side]);
+    }
+    cur.push([x, y]);
+  }
+  if (cur.length) polys.push(cur);
+  return polys;
+}
+
+function inside(px: number, py: number, polys: Array<Array<[number, number]>>): boolean {
+  let hit = false; // even-odd across all subpaths
+  for (const poly of polys) {
+    for (let a = 0, b = poly.length - 1; a < poly.length; b = a++) {
+      const [xa, ya] = poly[a], [xb, yb] = poly[b];
+      if (ya > py !== yb > py && px < ((xb - xa) * (py - ya)) / (yb - ya) + xa) hit = !hit;
+    }
+  }
+  return hit;
+}
+
+/**
+ * A card outline must actually be a card: cover most of the box and the whole middle, where the
+ * text goes. Rejects slivers, crescents and tiny shapes that leave the card mostly invisible.
+ */
+export function shapeCoversCard(path: string, orientation: Orientation): boolean {
+  const { w, h } = customViewBox(orientation);
+  const polys = pathPolygons(path).filter((p) => p.length >= 3);
+  if (!polys.length) return false;
+  let all = 0, hits = 0, mid = 0, midHits = 0;
+  for (let gx = 0; gx < 24; gx++) {
+    for (let gy = 0; gy < 16; gy++) {
+      const u = (gx + 0.5) / 24, v = (gy + 0.5) / 16;
+      const isIn = inside(u * w, v * h, polys);
+      all++;
+      if (isIn) hits++;
+      if (u > 0.18 && u < 0.82 && v > 0.2 && v < 0.8) {
+        mid++;
+        if (isIn) midHits++;
+      }
+    }
+  }
+  return hits / all >= 0.5 && midHits / mid >= 0.85;
+}
+
 /** Validate & sanitise a model-produced customShape; returns null if unusable. */
-export function cleanCustomShape(raw: unknown): CustomShape | null {
+export function cleanCustomShape(raw: unknown, orientation: Orientation = "landscape", palette?: CardPalette): CustomShape | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
   const path = typeof r.path === "string" ? r.path.replace(/\s+/g, " ").trim() : "";
-  if (!validatePath(path)) return null;
-  const shape: CustomShape = { path };
+  if (!validatePath(path) || !shapeCoversCard(path, orientation)) return null;
+  const box = customViewBox(orientation);
+  const shape: CustomShape = { path, viewBox: { w: box.w, h: box.h } };
   if (typeof r.artwork === "string" && r.artwork.trim()) {
-    const art = sanitizeSvg(r.artwork, { maxLength: 20000, maxElements: 300 });
+    let art = sanitizeSvg(r.artwork, { maxLength: 12000, maxElements: 60 });
+    if (art) art = tameArtwork(art, box);
+    if (art && palette) art = artworkToPalette(art, palette);
     if (art) shape.artwork = art;
   }
   if (typeof r.description === "string" && r.description.trim()) {
@@ -352,5 +450,6 @@ export function buildBuiltinShape(
   const { w, h } = customViewBox(orientation);
   const uid = hashId(`${shape.id}${palette.background}${palette.accent}${orientation}`);
   const out = shape.build({ w, h, p: palette, uid });
-  return { path: out.path, artwork: sanitizeSvg(out.artwork, { maxLength: 40000 }), description: out.description };
+  const art = sanitizeSvg(out.artwork, { maxLength: 40000 });
+  return { path: out.path, artwork: art ? artworkToPalette(art, palette) : art, description: out.description, viewBox: { w, h } };
 }

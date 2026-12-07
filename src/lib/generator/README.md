@@ -36,3 +36,21 @@ Behaviour: tries `response_format: {type:"json_object"}` and retries without it 
 round with the validation errors; missing variants are topped up offline. Any failure → offline
 generator with a `warnings` entry, so generation always succeeds. With no provider configured the
 offline generator is used directly (`source: "fallback"`).
+
+## Design recipes (AI path)
+
+Standard (non-custom) AI generation no longer asks the model for a full spec. The model acts as
+art director (`recipes.ts`): for each variant it picks one of ~16 hand-tuned **recipes** (layout,
+type, texture, finish and intensity known to work together), a tone (light/dark/bold), one or two
+brand colours and the short copy. Code then:
+
+- builds the palette from the brand colour with fixed tonal steps and contrast (`buildPalette`);
+- snaps the colour to the user's / website's brand colours when known;
+- keeps recipes distinct, mixes light and dark (except for calm/soft briefs), and skips
+  combinations already shown for "More variations";
+- runs `enforceDesignRules` on every variant (AI or offline): texture intensity caps, body-text
+  contrast for `muted`, readable foil, no single-contact layout for cards with many details.
+
+Custom shapes and photo backgrounds still use the free-form prompt in `prompt.ts`.
+Compare changes with the design lab: `node scripts/sample-designs.mjs` then open `/dev/samples`
+on a dev server. LLM calls are queued (`LLM_CONCURRENCY`, default 2) and retried on 429/5xx.

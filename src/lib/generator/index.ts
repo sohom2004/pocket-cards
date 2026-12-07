@@ -8,8 +8,9 @@ import type { SiteContext } from "./context";
 import { BUILTIN_SHAPES, buildBuiltinShape, matchBuiltinShapes } from "./custom";
 import { brandMatchVariant, fallbackVariants, paletteFromBrand, paletteFromColor, detectMoods } from "./fallback";
 import { chat, extractJson, imageForModel, isLlmUsable, userMessage, type ChatMessage, type LlmConfig } from "./llm";
-import { buildContentPolicy, normalizeSpec, type NormalizeContext } from "./normalize";
+import { buildContentPolicy, normalizeSpec, wantsBrandColours, wantsImageBackground, type NormalizeContext } from "./normalize";
 import { buildRepairPrompt, buildSystemPrompt, buildUserPrompt } from "./prompt";
+import { buildDirectionSystemPrompt, buildDirectionUserPrompt, directionsToSpecs, enforceDesignRules, recipesInAvoid, type Direction } from "./recipes";
 import { LlmVariantsSchema, type LlmVariants } from "./schema";
 
 export { sanitizeSvg, validatePath } from "./sanitize";
@@ -56,9 +57,9 @@ export async function generateCards(input: GenerateRequest, user: GeneratorUser)
   }
 
   const policy = buildContentPolicy(req, site);
-  const brand = [...(req.referenceColors ?? []), ...(site?.colors ?? [])]
+  const brand = [...new Set([...(req.referenceColors ?? []), ...(site?.brand?.primary ? [site.brand.primary] : []), ...(site?.colors ?? [])]
     .map((c) => parseColor(c))
-    .filter((c): c is string => !!c && !isNeutral(c));
+    .filter((c): c is string => !!c && !isNeutral(c)))];
   const moodText = `${req.description ?? ""} ${site?.description ?? ""} ${site?.text?.slice(0, 400) ?? ""}`;
   const basePalette: CardPalette | undefined = (site && paletteFromBrand(site)) ?? (brand.length ? paletteFromColor(brand[0], detectMoods(moodText)[0].dark ? "dark" : "light") : undefined);
 
@@ -75,11 +76,11 @@ export async function generateCards(input: GenerateRequest, user: GeneratorUser)
   let source: GenerateResponse["source"] = "fallback";
   if (isLlmUsable(user.llm)) {
     try {
-      const raw = await runLlm(user.llm, req, site, n, custom);
+      const raw = await runLlm(user.llm, req, site, n, custom, brand);
       for (const v of raw.variants.slice(0, n)) {
         const { spec, warnings: w } = normalizeSpec(v.spec, nctx);
         w.forEach((x) => warnings.includes(x) || warnings.push(x));
-        variants.push({ name: text(v.name, 60, "Untitled design"), rationale: text(v.rationale, 240, ""), spec });
+        variants.push({ name: text(v.name, 60, "Untitled design"), rationale: text(v.rationale, 240, ""), spec: enforceDesignRules(spec, req) });
       }
       if (variants.length) source = "llm";
     } catch (e) {
@@ -102,7 +103,15 @@ export async function generateCards(input: GenerateRequest, user: GeneratorUser)
       if (variants.length >= n) break;
       const { spec, warnings: w } = normalizeSpec(v.spec, { ...nctx, basePalette: v.basePalette });
       w.forEach((x) => warnings.includes(x) || warnings.push(x));
-      variants.push({ name: v.name, rationale: v.rationale, spec });
+      variants.push({ name: v.name, rationale: v.rationale, spec: enforceDesignRules(spec, req) });
+    }
+  }
+
+  // "Use my company colours (as gradients)": accent and accent2 drive every gradient, ring and
+  // foil, so they become the brand's two main colours (contrast is fixed up by the design rules).
+  if (brand.length && wantsBrandColours(req)) {
+    for (const v of variants) {
+      v.spec = enforceDesignRules({ ...v.spec, palette: { ...v.spec.palette, accent: brand[0], accent2: brand[1] ?? v.spec.palette.accent2 } }, req);
     }
   }
 
@@ -130,7 +139,8 @@ export async function generateCards(input: GenerateRequest, user: GeneratorUser)
   return response;
 }
 
-async function runLlm(cfg: LlmConfig, req: GenerateRequest, site: SiteContext | null, n: number, custom: boolean): Promise<LlmVariants> {
+async function runLlm(cfg: LlmConfig, req: GenerateRequest, site: SiteContext | null, n: number, custom: boolean, brandColors: string[]): Promise<LlmVariants> {
+  if (!custom && !wantsFreeForm(req)) return runDirections(cfg, req, site, n, brandColors);
   let image: string | null = null;
   if (cfg.vision && req.referenceImageUrl) image = await imageForModel(req.referenceImageUrl).catch(() => null);
   // No reference image: let vision models see the website's own preview image instead.
@@ -151,6 +161,42 @@ async function runLlm(cfg: LlmConfig, req: GenerateRequest, site: SiteContext | 
   const retry = parse(second);
   if (retry.ok) return retry.data;
   throw new Error("model output was not valid JSON");
+}
+
+/** Image backgrounds need the free-form path: recipes don't place a photo. */
+function wantsFreeForm(req: GenerateRequest): boolean {
+  return req.preferences?.effect === "image" || wantsImageBackground(req);
+}
+
+/**
+ * Art-director path: the model picks recipes, a brand colour, a tone and copy; code builds the
+ * card (see recipes.ts). Small JSON, so it is fast and cheap models get it right.
+ */
+async function runDirections(cfg: LlmConfig, req: GenerateRequest, site: SiteContext | null, n: number, brandColors: string[]): Promise<LlmVariants> {
+  const messages: ChatMessage[] = [
+    { role: "system", content: buildDirectionSystemPrompt() },
+    { role: "user", content: buildDirectionUserPrompt(req, site, n, recipesInAvoid(req.avoid)) },
+  ];
+  const read = (out: string): Direction[] | null => {
+    try {
+      let json = extractJson(out) as unknown;
+      if (Array.isArray(json)) json = { variants: json };
+      const list = (json as { variants?: unknown })?.variants;
+      if (!Array.isArray(list)) return null;
+      const dirs = list.filter((d): d is Direction => !!d && typeof d === "object");
+      return dirs.length ? dirs : null;
+    } catch {
+      return null;
+    }
+  };
+  const first = await chat(cfg, messages, { json: true, temperature: req.avoid?.length ? 1 : 0.8, maxTokens: 3000 });
+  let dirs = read(first);
+  if (!dirs) {
+    messages.push({ role: "assistant", content: first.slice(0, 4000) }, { role: "user", content: 'That was not valid. Return only the JSON object {"variants":[...]} as specified.' });
+    dirs = read(await chat(cfg, messages, { json: true, temperature: 0.3, maxTokens: 3000 }));
+  }
+  if (!dirs) throw new Error("model output was not valid JSON");
+  return { variants: directionsToSpecs(dirs, n, { req, site, brandColors }) } as LlmVariants;
 }
 
 function parse(textOut: string): { ok: true; data: LlmVariants } | { ok: false; error: string } {

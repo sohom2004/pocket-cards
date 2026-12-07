@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { ANIMATIONS, EFFECTS, FINISHES, FORMATS, LAYOUTS, PALETTES, TYPOGRAPHY, getFont } from "@/lib/catalog";
 import type { Card, CardContent, CardPalette, CardSpec, SocialLink } from "@/lib/types";
 import { api, errorMessage } from "@/lib/client/api";
+import { clearHandedOffCard, peekHandedOffCard } from "@/lib/client/card-handoff";
 import { contrast, normalizeHex } from "@/lib/client/color";
 import { useSession, useToast } from "@/components/providers";
 import { Card3D, CardFit } from "@/components/card/Card3D";
@@ -90,9 +91,11 @@ export function CardEditor({ id }: { id: string }) {
   const router = useRouter();
   const toast = useToast();
   const { user } = useSession();
-  const [card, setCard] = useState<Card | null>(null);
-  const [spec, setSpec] = useState<CardSpec | null>(null);
-  const [name, setName] = useState("");
+  // A card just created by the wizard renders at once; otherwise it is fetched below.
+  const [seeded] = useState(() => peekHandedOffCard(id));
+  const [card, setCard] = useState<Card | null>(seeded);
+  const [spec, setSpec] = useState<CardSpec | null>(seeded?.spec ?? null);
+  const [name, setName] = useState(seeded?.name ?? "");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("content");
   const [flipped, setFlipped] = useState(false);
@@ -107,6 +110,10 @@ export function CardEditor({ id }: { id: string }) {
   const uploadTarget = useRef<"logo" | "avatar" | "background">("logo");
 
   useEffect(() => {
+    if (seeded) {
+      clearHandedOffCard(id);
+      return;
+    }
     let alive = true;
     api.cards.get(id).then((c) => {
       if (!alive) return;
@@ -115,7 +122,7 @@ export function CardEditor({ id }: { id: string }) {
       setName(c.name);
     }).catch((e) => alive && setLoadError(errorMessage(e)));
     return () => { alive = false; };
-  }, [id]);
+  }, [id, seeded]);
 
   const flush = useCallback(async (): Promise<void> => {
     // Saves run one at a time so an older request can never land after a newer one.

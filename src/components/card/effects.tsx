@@ -519,6 +519,34 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
       break;
     }
 
+    case "ripple": {
+      // Rings spread from a corner (away from where text sits) in an accent → accent2 gradient.
+      const cx = W * 0.86, cy = H * 0.84;
+      const maxR = Math.hypot(W, H) * 0.95;
+      const rings = 11;
+      const gid = `${uid}-rip`;
+      layers = (
+        <>
+          <L style={{ background: base }} />
+          <L style={{ opacity: 0.35 + k * 0.5, background: `radial-gradient(70% 90% at 86% 84%, ${rgba(p.accent, 0.42)}, ${rgba(accent2, 0.22)} 45%, transparent 75%)` }} />
+          <svg className="pc-layer" width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="xMidYMid slice" style={{ opacity: 0.3 + k * 0.65 }} aria-hidden>
+            <defs>
+              <linearGradient id={gid} x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stopColor={accent2} />
+                <stop offset="1" stopColor={p.accent} />
+              </linearGradient>
+            </defs>
+            {Array.from({ length: rings }, (_, i) => {
+              const t = (i + 1) / rings;
+              const r = maxR * Math.pow(t, 1.35);
+              return <circle key={i} cx={cx} cy={cy} r={r} fill="none" stroke={`url(#${gid})`} strokeWidth={1.4 + (1 - t) * 3.2} strokeOpacity={0.85 - t * 0.6} />;
+            })}
+          </svg>
+        </>
+      );
+      break;
+    }
+
     case "halo":
       layers = (
         <>

@@ -1,4 +1,5 @@
 import { getFormat } from "@/lib/catalog";
+import { customShapeBox, scalePath } from "@/lib/custom-shape";
 import type { CardSpec } from "@/lib/types";
 
 export interface CardGeometry {
@@ -35,7 +36,8 @@ export function cardGeometry(spec: CardSpec): CardGeometry {
   const min = Math.min(W, H);
   const r = (spec.cornerRadiusMm ?? f.radiusMm) * 10;
   let shape: CardGeometry["shape"] = f.shape;
-  if (spec.customShape?.path) shape = "custom";
+  // The drawn outline belongs to the Custom format; picking another format uses that silhouette.
+  if (spec.customShape?.path && spec.format === "custom") shape = "custom";
   else if (shape === "custom") shape = "rect";
 
   let path: string;
@@ -73,11 +75,13 @@ export function cardGeometry(spec: CardSpec): CardGeometry {
       }
       break;
     }
-    case "custom":
-      path = spec.customShape!.path;
+    case "custom": {
+      const box = customShapeBox(spec.customShape!);
+      path = scalePath(spec.customShape!.path, W / box.w, H / box.h);
       padX = wMm * 0.1;
       padY = hMm * 0.1;
       break;
+    }
     default:
       path = roundedRect(W, H, r);
   }

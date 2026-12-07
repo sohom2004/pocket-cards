@@ -47,6 +47,60 @@ function endpoint(baseUrl: string): string {
   return /\/chat\/completions$/.test(b) ? b : `${b}/chat/completions`;
 }
 
+/**
+ * Free and cheap tiers rate-limit bursts. Requests from all users queue here, at most
+ * LLM_CONCURRENCY (default 2) in flight, and a "slow down" (429) or overloaded (5xx) reply is
+ * retried with backoff instead of dropping straight to the offline designer.
+ */
+const MAX_IN_FLIGHT = Math.max(1, Number(process.env.LLM_CONCURRENCY) || 2);
+const g = globalThis as typeof globalThis & { __pcLlmGate?: { active: number; waiting: Array<() => void> } };
+const gate = (g.__pcLlmGate ??= { active: 0, waiting: [] });
+
+async function acquire(signal: AbortSignal): Promise<() => void> {
+  if (gate.active >= MAX_IN_FLIGHT) {
+    await new Promise<void>((resolve, reject) => {
+      const go = () => { signal.removeEventListener("abort", stop); resolve(); };
+      const stop = () => { gate.waiting = gate.waiting.filter((w) => w !== go); reject(signal.reason); };
+      gate.waiting.push(go);
+      signal.addEventListener("abort", stop, { once: true });
+    });
+  }
+  gate.active++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    gate.active--;
+    gate.waiting.shift()?.();
+  };
+}
+
+const RETRYABLE = new Set([429, 500, 502, 503, 504]);
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    const t = setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => { clearTimeout(t); reject(signal.reason); }, { once: true });
+  });
+
+/** POST with queueing and up to 3 retries on rate limits / overload. */
+async function postWithRetry(cfg: LlmConfig, body: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
+  const backoff = [2000, 5000, 10000];
+  for (let attempt = 0; ; attempt++) {
+    const release = await acquire(signal);
+    let res: Response;
+    try {
+      res = await post(cfg, body, signal);
+    } finally {
+      release();
+    }
+    if (!RETRYABLE.has(res.status) || attempt >= backoff.length) return res;
+    await res.body?.cancel().catch(() => {});
+    const after = Number(res.headers.get("retry-after"));
+    const wait = Number.isFinite(after) && after > 0 ? Math.min(after * 1000, 20_000) : backoff[attempt];
+    await sleep(wait + Math.random() * 500, signal);
+  }
+}
+
 async function post(cfg: LlmConfig, body: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
   const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
   if (cfg.apiKey) headers.authorization = `Bearer ${cfg.apiKey}`;
@@ -68,10 +122,10 @@ export async function chat(cfg: LlmConfig, messages: ChatMessage[], opts: { json
   };
   let res: Response;
   try {
-    res = await post(cfg, opts.json ? { ...base, response_format: { type: "json_object" } } : base, signal);
+    res = await postWithRetry(cfg, opts.json ? { ...base, response_format: { type: "json_object" } } : base, signal);
     if (opts.json && (res.status === 400 || res.status === 422)) {
       await res.body?.cancel().catch(() => {});
-      res = await post(cfg, base, signal);
+      res = await postWithRetry(cfg, base, signal);
     }
   } catch (e) {
     const name = (e as Error)?.name;

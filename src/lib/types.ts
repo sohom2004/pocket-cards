@@ -88,6 +88,8 @@ export interface CustomShape {
   artwork?: string;
   /** Short human description, e.g. "Microchip with gold pins". */
   description?: string;
+  /** Coordinate box path and artwork were drawn in; the renderer scales both to the card's size. */
+  viewBox?: { w: number; h: number };
 }
 
 export interface CardBack {

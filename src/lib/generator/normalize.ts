@@ -282,7 +282,8 @@ export function mergeContent(model: unknown, req: GenerateRequest, policy: Conte
 
   const userSocials = cleanSocials(u.socials, null);
   const modelSocials = cleanSocials(m.socials, policy);
-  const siteSocials = (site?.socials ?? []).filter((s) => !userSocials.some((x) => x.platform === s.platform));
+  // Personal profiles on a company website (linkedin.com/in/…) usually belong to someone else.
+  const siteSocials = (site?.socials ?? []).filter((s) => !userSocials.some((x) => x.platform === s.platform) && !/linkedin\.com\/in\//i.test(s.url));
   const socials = userSocials.length ? userSocials : modelSocials.length ? modelSocials : siteSocials.slice(0, 3);
 
   const fallbackWebsite = req.website ? req.website.replace(/^https?:\/\//i, "").replace(/\/$/, "") : undefined;
@@ -329,6 +330,50 @@ const num = (v: unknown): number | undefined => {
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 
 /** Does the user want the reference image itself as the card background? */
+/**
+ * An effect the user explicitly asked for in their own words ("ripple background", "marble").
+ * Only the description and custom prompt are read (never website text), first match wins.
+ */
+const EFFECT_WORDS: Array<[RegExp, EffectId]> = [
+  [/\bripple|\bconcentric|\bwater ?rings?\b/, "ripple"],
+  [/\bwav(e|y)/, "waves"],
+  [/\bmarble/, "marble"],
+  [/\btopograph|\bcontour lines?/, "topographic"],
+  [/\bholo(graphic|gram)?\b|\biridescen/, "holographic"],
+  [/\baurora|\bnorthern lights/, "aurora"],
+  [/\bcarbon( fib(re|er))?\b/, "carbon"],
+  [/\bstar ?field|\bstarry|\bgalaxy/, "starfield"],
+  [/\bbokeh/, "bokeh"],
+  [/\bblueprint|\bgrid (lines|background|pattern)/, "grid"],
+  [/\bcircuit|\bpcb\b/, "circuit"],
+  [/\bbrushed (metal|steel|aluminium|aluminum)/, "brushed-metal"],
+  [/\btitanium/, "titanium"],
+  [/\b(frosted|liquid) glass|\bglassmorph/, "liquid-glass"],
+  [/\bhalftone|\bdot (matrix|pattern)/, "dot-matrix"],
+  [/\bfilm grain|\bgrainy|\bnoise texture/, "grain"],
+  [/\b(mesh|blurred|soft) gradients?|\bgradients?\b/, "mesh"],
+];
+
+/**
+ * Style instructions the user typed. Only Premium's custom prompt counts: Standard mode is fully
+ * automatic (recipes + brand colours), so words in the business description never change the look.
+ */
+export function userStyleText(req: GenerateRequest): string {
+  return req.mode === "custom" ? (req.customPrompt ?? "").toLowerCase() : "";
+}
+
+export function requestedEffect(req: GenerateRequest): EffectId | undefined {
+  const text = userStyleText(req);
+  for (const [re, id] of EFFECT_WORDS) if (re.test(text)) return id;
+  return undefined;
+}
+
+/** "Use my company/brand colours" — the accents must then be the brand's own colours. */
+export function wantsBrandColours(req: GenerateRequest): boolean {
+  const text = userStyleText(req);
+  return /\b(my|our|company|brand|business|logo)('s)? (own )?(brand |company )?colou?rs?\b/.test(text);
+}
+
 export function wantsImageBackground(req: GenerateRequest): boolean {
   if (!req.referenceImageUrl) return false;
   if (req.preferences?.effect === "image") return true;
@@ -355,7 +400,7 @@ export function normalizeSpec(raw: unknown, ctx: NormalizeContext): { spec: Card
   const palette = polishPalette((r.palette && typeof r.palette === "object" ? r.palette : {}) as Record<string, unknown>, base);
 
   // background effect
-  let effect = snap.effect(prefs.effect ?? bgRaw.effect);
+  let effect = snap.effect(prefs.effect ?? requestedEffect(req) ?? bgRaw.effect);
   const background: CardSpec["background"] = {
     effect,
     intensity: clamp(num(bgRaw.intensity) ?? 0.6, 0.15, 1),
@@ -409,7 +454,7 @@ export function normalizeSpec(raw: unknown, ctx: NormalizeContext): { spec: Card
   if (radius !== undefined && format !== "circle" && format !== "pill") spec.cornerRadiusMm = clamp(radius, 0, 8);
 
   if (ctx.custom) {
-    const shape = cleanCustomShape(r.customShape);
+    const shape = cleanCustomShape(r.customShape, orientation, palette);
     if (shape) spec.customShape = shape;
     else if (ctx.fallbackShape) {
       spec.customShape = ctx.fallbackShape(palette, orientation);

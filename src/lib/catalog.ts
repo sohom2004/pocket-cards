@@ -70,6 +70,7 @@ export const EFFECTS = [
   { id: "topographic", label: "Topographic", description: "Contour lines like a terrain map.", animated: false, printable: true },
   { id: "grid", label: "Blueprint Grid", description: "Fine engineering grid lines.", animated: false, printable: true },
   { id: "dot-matrix", label: "Dot Matrix", description: "Halftone dot field that fades across the card.", animated: false, printable: true },
+  { id: "ripple", label: "Ripple", description: "Concentric water-ripple rings spreading from a corner, drawn in a gradient of the accent colours.", animated: false, printable: true },
   { id: "waves", label: "Waves", description: "Layered flowing line waves, gently moving.", animated: true, printable: true },
   { id: "circuit", label: "Circuit", description: "PCB traces with tiny pads; traces can pulse with light.", animated: true, printable: true },
   { id: "starfield", label: "Starfield", description: "Sparse twinkling points of light on deep black.", animated: true, printable: true },

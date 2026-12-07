@@ -4,6 +4,7 @@ import type { CardSpec } from "@/lib/types";
 import { isDark, mix, readableOn, rgba } from "@/lib/client/color";
 import { EffectLayers } from "./effects";
 import { cardGeometry, seeded, type CardGeometry } from "./shape";
+import { customShapeBox } from "@/lib/custom-shape";
 
 export interface CardRendererProps {
   spec: CardSpec;
@@ -45,16 +46,50 @@ function initials(name: string, company?: string) {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
+/**
+ * Where each layout puts its text, as [x, y, w, h] in % of the card. Custom-shape artwork is
+ * faded to a faint tint inside these boxes (feathered), so it decorates the edges and empty
+ * areas but can never sit on top of the name or contact details.
+ */
+const TEXT_ZONES: Record<string, Array<[number, number, number, number]>> = {
+  centered: [[10, 14, 80, 72]],
+  badge: [[14, 8, 72, 84]],
+  split: [[37, 8, 60, 84], [8, 26, 22, 48]],
+  stacked: [[3, 46, 84, 51], [44, 3, 54, 38], [3, 3, 36, 20]],
+  sidebar: [[15, 5, 82, 90], [2, 4, 10, 22]],
+  classic: [[3, 3, 74, 94]],
+  monogram: [[3, 5, 56, 90]],
+  corner: [[3, 3, 64, 40], [40, 62, 57, 35]],
+};
+const PORTRAIT_ZONES: Array<[number, number, number, number]> = [[6, 26, 88, 71], [6, 3, 50, 22]];
+
+function artMask(layout: string, portrait: boolean): string {
+  const zones = portrait ? PORTRAIT_ZONES : TEXT_ZONES[layout] ?? [[8, 10, 84, 80]];
+  // Alpha mask: artwork visible around the edges, gone behind text, with a wide soft falloff so
+  // nothing reads as a cut-out block.
+  const rects = zones.map(([x, y, w, h]) => `<rect x='${x}' y='${y}' width='${w}' height='${h}' rx='8' fill='black'/>`).join("");
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'><defs><filter id='f' x='-30%' y='-30%' width='160%' height='160%'><feGaussianBlur stdDeviation='4.5'/></filter><mask id='m'><rect width='100' height='100' fill='white'/><g filter='url(%23f)'>${rects}</g></mask></defs><rect width='100' height='100' fill='white' mask='url(%23m)'/></svg>`;
+  return `url("data:image/svg+xml,${svg.replace(/"/g, "'").replace(/</g, "%3C").replace(/>/g, "%3E")}")`;
+}
+
 const stripUrl = (u: string) => u.replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/$/, "");
 
 function contactLines(spec: CardSpec): string[] {
   const c = spec.content;
   const out: string[] = [];
-  if (c.email) out.push(c.email);
-  if (c.phone) out.push(c.phone);
-  if (c.website) out.push(stripUrl(c.website));
-  for (const s of c.socials ?? []) if (s.url) out.push(s.label || stripUrl(s.url));
-  if (c.address) out.push(c.address);
+  const seen = new Set<string>();
+  // The same URL often arrives as both the website and a social link: show it once.
+  const add = (line: string | undefined, key = line) => {
+    const k = (key ?? "").trim().toLowerCase();
+    if (!line?.trim() || !k || seen.has(k)) return;
+    seen.add(k);
+    out.push(line.trim());
+  };
+  add(c.email);
+  add(c.phone);
+  if (c.website) add(stripUrl(c.website), stripUrl(c.website));
+  for (const s of c.socials ?? []) if (s.url) add(s.label || stripUrl(s.url), stripUrl(s.url));
+  add(c.address);
   return out;
 }
 
@@ -136,7 +171,7 @@ export function CardRenderer({ spec, slug, interactive = false, side = "front", 
         {anim === "breathe" && <div className="pc-layer pc-breathe" />}
 
         {spec.customShape?.artwork && side === "front" && (
-          <svg className="pc-layer pc-art" style={{ inset: mm(bleed) }} viewBox={`0 0 ${geo.W} ${geo.H}`} preserveAspectRatio="none" aria-hidden dangerouslySetInnerHTML={{ __html: spec.customShape.artwork }} />
+          <svg className="pc-layer pc-art" style={{ inset: mm(bleed), maskImage: artMask(layout, geo.portrait), WebkitMaskImage: artMask(layout, geo.portrait), maskSize: "100% 100%", WebkitMaskSize: "100% 100%" } as CSSProperties} viewBox={`0 0 ${customShapeBox(spec.customShape).w} ${customShapeBox(spec.customShape).h}`} preserveAspectRatio="none" aria-hidden dangerouslySetInnerHTML={{ __html: spec.customShape.artwork }} />
         )}
 
         {spec.finish === "matte" && <div className="pc-layer pc-matte" style={{ background: dark ? "rgba(255,255,255,0.04)" : "rgba(0,0,0,0.03)" }} />}
@@ -306,9 +341,11 @@ function Logo({ x, h = 8, color, wordmark = true }: { x: FrontCtx; h?: number; c
   );
 }
 
-function Mark({ x, size, color, style }: { x: FrontCtx; size: number; color?: string; style?: CSSProperties }) {
+/** Monogram. maxWidth (mm) shrinks it so wide initials never wrap onto two lines. */
+function Mark({ x, size, color, style, maxWidth }: { x: FrontCtx; size: number; color?: string; style?: CSSProperties; maxWidth?: number }) {
+  const fitted = maxWidth ? Math.min(size, maxWidth / Math.max(1, x.ini.length * 0.74)) : size;
   return (
-    <div className="pc-name" style={{ fontSize: mm(size), color: color ?? x.p.accent, lineHeight: 0.86, ...style }} aria-hidden>
+    <div className="pc-name" style={{ fontSize: mm(fitted), color: color ?? x.p.accent, lineHeight: 0.86, whiteSpace: "nowrap", letterSpacing: "-0.03em", ...style }} aria-hidden>
       {x.ini}
     </div>
   );
@@ -368,7 +405,7 @@ function Front({ spec, geo, layout }: { spec: CardSpec; geo: CardGeometry; layou
           <div style={{ flex: row ? "0 0 36%" : "0 0 32%", background: p.accent, color: onAccent, display: "flex", alignItems: "center", justifyContent: "center", padding: mm(3 * s), paddingLeft: row ? mm(3 * s + geo.padX * 0.7) : undefined, position: "relative" }}>
             <div style={{ position: "relative", zIndex: 0 }}>
               <HaloRing x={x} r={Math.min(geo.hMm, geo.wMm) * (row ? 0.25 : 0.15)} color={onAccent} />
-              {c.logoUrl ? <Logo x={{ ...x, halo: null }} h={11} /> : <Mark x={x} size={Math.min(geo.hMm, geo.wMm) * (row ? 0.34 : 0.2)} color={onAccent} />}
+              {c.logoUrl ? <Logo x={{ ...x, halo: null }} h={11} /> : <Mark x={x} size={Math.min(geo.hMm, geo.wMm) * (row ? 0.34 : 0.2)} color={onAccent} maxWidth={row ? geo.wMm * 0.36 - 6 * s - geo.padX * 0.7 - 4 : geo.wMm - 12} />}
             </div>
           </div>
           <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", justifyContent: "center", padding: `${mm(padY * 0.8)} ${mm(padX)} ${mm(padY * 0.8)} ${mm(row ? 5.5 * s : padX)}` }}>

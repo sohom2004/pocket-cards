@@ -67,6 +67,7 @@ export const CustomShapeSchema = z.object({
   path: z.string().min(1).max(8000),
   artwork: z.string().max(60000).optional(),
   description: short(200).optional(),
+  viewBox: z.object({ w: z.number().positive().max(10000), h: z.number().positive().max(10000) }).optional(),
 });
 
 export const CardSpecSchema = z.object({
