@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
 import type { Card } from "@/lib/types";
+import { withScheme } from "@/lib/client/url";
 import { api, ApiError, errorMessage } from "@/lib/client/api";
 import { useSession, useToast } from "@/components/providers";
 import { Card3D, CardFit } from "@/components/card/Card3D";
@@ -62,8 +63,8 @@ export function PublicCard({ card, owner }: { card: Card; owner: { name: string;
   const links: Array<{ icon: React.ReactNode; label: string; value: string; href: string }> = [];
   if (c.email) links.push({ icon: <IconMail />, label: "Email", value: c.email, href: `mailto:${c.email}` });
   if (c.phone) links.push({ icon: <IconPhone />, label: "Phone", value: c.phone, href: `tel:${c.phone.replace(/[^+\d]/g, "")}` });
-  if (c.website) links.push({ icon: <IconGlobe />, label: "Website", value: c.website.replace(/^https?:\/\//, ""), href: /^https?:\/\//.test(c.website) ? c.website : `https://${c.website}` });
-  for (const s of c.socials ?? []) if (s.url) links.push({ icon: <IconLink />, label: s.label || (s.platform === "x" ? "X" : s.platform.charAt(0).toUpperCase() + s.platform.slice(1)), value: s.url.replace(/^https?:\/\/(www\.)?/, ""), href: s.url });
+  if (c.website) links.push({ icon: <IconGlobe />, label: "Website", value: c.website.replace(/^https?:\/\//, ""), href: withScheme(c.website) });
+  for (const s of c.socials ?? []) if (s.url) links.push({ icon: <IconLink />, label: s.label || (s.platform === "x" ? "X" : s.platform.charAt(0).toUpperCase() + s.platform.slice(1)), value: s.url.replace(/^https?:\/\/(www\.)?/, ""), href: withScheme(s.url) });
 
   return (
     <div className="flex min-h-dvh flex-col">

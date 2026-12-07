@@ -42,10 +42,36 @@ function zodMessage(e: ZodError): string {
     .join("; ");
 }
 
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+/**
+ * Blocks state-changing requests made by other websites (CSRF). Browsers mark every request
+ * with Sec-Fetch-Site; when it's missing (older browsers), a mismatched Origin is refused.
+ * Non-browser clients (curl, a future mobile app) send neither and are allowed.
+ */
+function assertSameSite(request: Request): void {
+  if (SAFE_METHODS.has(request.method)) return;
+  const site = request.headers.get("sec-fetch-site");
+  if (site) {
+    if (site !== "same-origin" && site !== "none") throw forbidden("cross_site_request");
+    return;
+  }
+  const origin = request.headers.get("origin");
+  if (origin && origin !== "null") {
+    let host = "";
+    try { host = new URL(origin).host; } catch { /* unparsable: refuse below */ }
+    const allowed = [request.headers.get("x-forwarded-host"), request.headers.get("host")].filter(Boolean).map((h) => h!.split(",")[0].trim());
+    if (!host || !allowed.includes(host)) throw forbidden("cross_site_request");
+  } else if (origin === "null") {
+    throw forbidden("cross_site_request");
+  }
+}
+
 /** Wrap a handler: maps HttpError / ZodError / unknown errors to ApiResult responses. */
 export function route<A extends unknown[]>(fn: (...args: A) => Promise<Response>) {
   return async (...args: A): Promise<Response> => {
     try {
+      if (args[0] instanceof Request) assertSameSite(args[0]);
       return await fn(...args);
     } catch (e) {
       if (e instanceof HttpError) return fail(e.status, e.code, e.detail);
@@ -60,11 +86,46 @@ export function route<A extends unknown[]>(fn: (...args: A) => Promise<Response>
   };
 }
 
-/** Parse + validate a JSON body. Throws HttpError(400). */
+/** Largest JSON body accepted (card specs with custom artwork are the biggest, well under this). */
+export const MAX_JSON_BYTES = 512 * 1024;
+
+/** Reads a request body as text, refusing more than `max` bytes even when no length is declared. */
+export async function readBodyText(request: Request, max: number): Promise<string> {
+  const declared = Number(request.headers.get("content-length"));
+  if (declared > max) throw new HttpError(413, "body_too_large");
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      throw new HttpError(413, "body_too_large");
+    }
+    chunks.push(value);
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks));
+}
+
+/** Parse + validate a JSON body. Throws HttpError(400/413/415). */
 export async function parseJson<T>(request: Request, schema: ZodType<T>): Promise<T> {
+  // A real JSON content type can't be sent by a plain cross-site HTML form.
+  const type = request.headers.get("content-type") ?? "";
+  if (request.headers.get("content-length") !== "0" && !type.toLowerCase().startsWith("application/json")) {
+    throw new HttpError(415, "unsupported_media_type", "Send JSON with Content-Type: application/json");
+  }
   let raw: unknown;
+  let text: string;
   try {
-    const text = await request.text();
+    text = await readBodyText(request, MAX_JSON_BYTES);
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
+    throw badRequest("invalid_json");
+  }
+  try {
     raw = text ? JSON.parse(text) : {};
   } catch {
     throw badRequest("invalid_json");

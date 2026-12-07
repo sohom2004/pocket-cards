@@ -2,7 +2,7 @@
 import type { Card } from "../types";
 
 const esc = (s: string) =>
-  s.replace(/\\/g, "\\\\").replace(/\r?\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
+  s.replace(/\\/g, "\\\\").replace(/\r\n|\r|\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
 
 /** Fold lines at 75 octets (UTF-8 safe), continuation lines start with a space. */
 function fold(line: string): string {

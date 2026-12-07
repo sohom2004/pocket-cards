@@ -73,7 +73,13 @@ export function Card3D({ spec, slug, flipped, onFlippedChange, flipOnClick, glow
     let hovering = false;
     let raf = 0;
     let visible = true;
+    let last = 0;
     const t0 = performance.now();
+    // Phones: the idle sway runs at ~30 fps. Every frame restyles the whole card, and
+    // a slow sway looks the same at half the rate.
+    const coarse = window.matchMedia("(hover: none), (pointer: coarse)").matches;
+    const minFrameMs = coarse ? 1000 / 30 : 0;
+    const wake = () => { if (!raf) raf = requestAnimationFrame(tick); };
 
     const onMove = (e: PointerEvent) => {
       const r = el.getBoundingClientRect();
@@ -89,16 +95,21 @@ export function Card3D({ spec, slug, flipped, onFlippedChange, flipOnClick, glow
         target.tx = nx * 14;
         target.ty = ny * 10;
       }
+      wake();
     };
     const onLeave = () => {
       hovering = false;
       target.rx = target.ry = target.tx = target.ty = 0;
       target.h = 0;
+      wake();
     };
 
     const tick = (now: number) => {
+      // Off screen: stop; the IntersectionObserver wakes the loop when it comes back.
+      if (!visible) { raf = 0; return; }
       raf = requestAnimationFrame(tick);
-      if (!visible) return;
+      if (now - last < minFrameMs) return;
+      last = now;
       if (!hovering && ambient) {
         const t = (now - t0) / 1000;
         target.ry = Math.sin(t * 0.55) * maxTilt * 0.42;
@@ -125,14 +136,23 @@ export function Card3D({ spec, slug, flipped, onFlippedChange, flipOnClick, glow
       st.setProperty("--pc-hover", cur.h.toFixed(3));
       st.setProperty("--pc-tx", `${cur.tx.toFixed(2)}px`);
       st.setProperty("--pc-ty", `${cur.ty.toFixed(2)}px`);
+      // At rest with nothing to animate: stop until the pointer moves again.
+      if (!hovering && !ambient) {
+        const moving = (["rx", "ry", "tx", "ty"] as const).some((k) => Math.abs(target[k] - cur[k]) > 0.01 || Math.abs(vel[k]) > 0.01)
+          || Math.abs(target.px - cur.px) > 0.05 || Math.abs(target.py - cur.py) > 0.05 || Math.abs(target.h - cur.h) > 0.002;
+        if (!moving) { cancelAnimationFrame(raf); raf = 0; }
+      }
     };
 
-    const io = new IntersectionObserver(([entry]) => (visible = entry.isIntersecting));
+    const io = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      if (visible) wake();
+    });
     io.observe(el);
     el.addEventListener("pointermove", onMove);
     el.addEventListener("pointerleave", onLeave);
     el.addEventListener("pointercancel", onLeave);
-    raf = requestAnimationFrame(tick);
+    wake();
     return () => {
       cancelAnimationFrame(raf);
       io.disconnect();

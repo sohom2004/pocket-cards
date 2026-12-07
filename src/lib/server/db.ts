@@ -12,20 +12,22 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { Card, HolderEntry, PublicUser, PublishedDesign } from "../types";
 
-export interface LlmOverride {
-  baseUrl?: string;
-  model?: string;
-  apiKey?: string;
-  vision?: boolean;
-}
-
 export interface UserRecord extends PublicUser {
   passwordHash: string;
-  llm?: LlmOverride;
+  /** Legacy per-user AI settings from older versions. Ignored, and removed when settings are saved. */
+  llm?: unknown;
 }
 
 export interface SessionRecord {
   /** sha256(token) — the raw token only lives in the cookie. */
+  tokenHash: string;
+  userId: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface PasswordResetRecord {
+  /** sha256(token): the raw token only exists in the emailed link. */
   tokenHash: string;
   userId: string;
   createdAt: string;
@@ -49,6 +51,7 @@ export interface DbShape {
   version: 1;
   users: UserRecord[];
   sessions: SessionRecord[];
+  passwordResets: PasswordResetRecord[];
   cards: Card[];
   /** userId → entries */
   holders: Record<string, HolderEntry[]>;
@@ -60,6 +63,7 @@ const empty = (): DbShape => ({
   version: 1,
   users: [],
   sessions: [],
+  passwordResets: [],
   cards: [],
   holders: {},
   publishedDesigns: [],

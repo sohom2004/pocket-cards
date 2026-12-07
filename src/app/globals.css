@@ -75,7 +75,10 @@ body {
     radial-gradient(900px 700px at 96% 8%, rgba(185, 168, 186, 0.06), transparent 60%),
     radial-gradient(1000px 800px at 50% 115%, rgba(148, 147, 155, 0.07), transparent 60%),
     var(--color-void);
-  background-attachment: fixed;
+}
+/* A fixed background repaints the whole page on every scroll frame on phones; keep it for mouse devices only. */
+@media (hover: hover) and (pointer: fine) {
+  body { background-attachment: fixed; }
 }
 
 /* faint film grain over the whole canvas */
@@ -130,6 +133,11 @@ p {
   backdrop-filter: blur(36px) saturate(1.5);
   border: 1px solid var(--hairline);
   box-shadow: var(--inner-highlight), var(--shadow-float);
+}
+/* Phones: smaller blur radii cost far less to redraw over moving content and look nearly the same at that size. */
+@media (hover: none) {
+  .glass { -webkit-backdrop-filter: blur(18px) saturate(1.35); backdrop-filter: blur(18px) saturate(1.35); }
+  .glass-strong { -webkit-backdrop-filter: blur(22px) saturate(1.4); backdrop-filter: blur(22px) saturate(1.4); }
 }
 /* content-layer surface: no blur (Liquid Glass stays on the functional layer) */
 .panel {
@@ -557,6 +565,8 @@ button.chip:hover { background: rgba(255, 255, 255, 0.09); color: var(--text-1);
   position: absolute;
   inset: 0;
   pointer-events: none;
+  /* its own GPU layer: the big blurs are drawn once, then only moved and faded */
+  will-change: transform, opacity;
   opacity: calc(0.62 + var(--pc-hover, 0) * 0.38);
   transform: translate(calc(var(--pc-ry, 0) * -1.4px), calc(var(--pc-rx, 0) * 1.4px));
   transition: opacity 0.5s;

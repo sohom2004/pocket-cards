@@ -257,7 +257,7 @@ export function extractLogoCandidates(html: string, base: URL, site: SiteContext
 
   // 1. Logo inside the page header: an <img>/<svg> that says "logo", or the home link's image.
   const header = headerRegion(html);
-  for (const t of header.match(/<img\b[^>]*>/gi) ?? []) {
+  for (const t of header.match(/<img\b[^>]{0,1000}>/gi) ?? []) {
     const hay = `${attr(t, "src") ?? ""} ${attr(t, "alt") ?? ""} ${attr(t, "class") ?? ""} ${attr(t, "id") ?? ""}`;
     const src = absolutise(attr(t, "src") ?? attr(t, "data-src"), base);
     if (src && !src.startsWith("data:") && LOGOISH.test(hay)) push({ source: "header", url: src });
@@ -269,13 +269,13 @@ export function extractLogoCandidates(html: string, base: URL, site: SiteContext
     const inner = a[2];
     const svg = inner.match(/<svg\b[\s\S]*?<\/svg>/i)?.[0];
     if (svg && svg.length > 200) push({ source: "header", svg });
-    const img = inner.match(/<img\b[^>]*>/i)?.[0];
+    const img = inner.match(/<img\b[^>]{0,1000}>/i)?.[0];
     const src = img ? absolutise(attr(img, "src") ?? attr(img, "data-src"), base) : undefined;
     if (src && !src.startsWith("data:")) push({ source: "header", url: src });
     if (out.length >= 3) break;
   }
-  for (const svg of header.match(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi) ?? []) {
-    const open = svg.match(/<svg\b[^>]*>/i)?.[0] ?? "";
+  for (const svg of header.match(/<svg\b[^>]{0,1000}>[\s\S]*?<\/svg>/gi) ?? []) {
+    const open = svg.match(/<svg\b[^>]{0,1000}>/i)?.[0] ?? "";
     const title = svg.match(/<title>([^<]*)<\/title>/i)?.[1] ?? "";
     if (LOGOISH.test(`${attr(open, "class") ?? ""} ${attr(open, "aria-label") ?? ""} ${attr(open, "id") ?? ""} ${title}`) && svg.length > 200) {
       push({ source: "header", svg });
@@ -283,7 +283,7 @@ export function extractLogoCandidates(html: string, base: URL, site: SiteContext
   }
 
   // 2. Structured data: Organization.logo
-  for (const m of html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+  for (const m of html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]{0,1000}>([\s\S]*?)<\/script>/gi)) {
     const logo = m[1].match(/"logo"\s*:\s*(?:"([^"]+)"|\{[^}]*?"url"\s*:\s*"([^"]+)")/);
     const url = absolutise(logo?.[1] ?? logo?.[2], base);
     if (url) push({ source: "schema", url });
@@ -300,8 +300,8 @@ export function extractLogoCandidates(html: string, base: URL, site: SiteContext
  */
 function bakeSvgColors(svg: string, color = "#111111"): string {
   let out = svg.replace(/currentColor/gi, color).replace(/(fill|stroke)\s*=\s*"var\([^"]*\)"/gi, `$1="${color}"`).replace(/(fill|stroke)\s*:\s*var\([^;"]*\)/gi, `$1:${color}`);
-  const open = out.match(/<svg\b[^>]*>/i)?.[0] ?? "";
-  const shapes = out.slice(open.length).match(/<(path|rect|circle|ellipse|polygon|polyline|text|g|use)\b[^>]*>/gi) ?? [];
+  const open = out.match(/<svg\b[^>]{0,1000}>/i)?.[0] ?? "";
+  const shapes = out.slice(open.length).match(/<(path|rect|circle|ellipse|polygon|polyline|text|g|use)\b[^>]{0,1000}>/gi) ?? [];
   const shapeHasFill = shapes.some((t) => /\sfill\s*=\s*"(?!none)/i.test(t) || /fill\s*:/i.test(t));
   // Root says fill="none" (or nothing) and no shape sets its own fill → the colour came from page CSS.
   if (!shapeHasFill) {

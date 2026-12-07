@@ -26,6 +26,9 @@ const MESSAGES: Record<string, string> = {
   premium_required: "Custom designs need Premium. Turn it on in Settings.",
   not_found: "We couldn't find that.",
   network: "Can't reach the server. Check your connection and try again.",
+  invalid_credentials: "That email and password don't match.",
+  rate_limited: "Too many attempts. Wait a few minutes and try again.",
+  invalid_reset_token: "This reset link is invalid or has expired. Request a new one.",
 };
 
 function humanize(code: string, status: number) {
@@ -85,23 +88,18 @@ export interface SharedCard {
   owner: { name: string; handle: string };
   inHolder: boolean;
 }
-export interface LlmSettingsInput {
-  baseUrl?: string;
-  model?: string;
-  apiKey?: string;
-  vision?: boolean;
-}
-
 export const api = {
   auth: {
     signup: (body: { name: string; email: string; password: string; handle?: string }) => post<PublicUser>("/api/auth/signup", body),
     login: (body: { email: string; password: string }) => post<PublicUser>("/api/auth/login", body),
     logout: () => post<null>("/api/auth/logout"),
+    forgot: (body: { email: string }) => post<null>("/api/auth/forgot", body),
+    reset: (body: { token: string; password: string }) => post<PublicUser>("/api/auth/reset", body),
     me: (signal?: AbortSignal) => get<PublicUser | null>("/api/me", signal),
   },
   settings: {
     get: () => get<UserSettings>("/api/settings"),
-    update: (body: { premium?: boolean; llm?: LlmSettingsInput }) => patch<UserSettings>("/api/settings", body),
+    update: (body: { premium?: boolean }) => patch<UserSettings>("/api/settings", body),
   },
   cards: {
     list: () => get<Card[]>("/api/cards"),

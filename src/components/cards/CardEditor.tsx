@@ -102,6 +102,7 @@ export function CardEditor({ id }: { id: string }) {
   const [uploading, setUploading] = useState<string | null>(null);
   const pending = useRef<{ name?: string; spec?: CardSpec } | null>(null);
   const timer = useRef<number | undefined>(undefined);
+  const inFlight = useRef<Promise<void> | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const uploadTarget = useRef<"logo" | "avatar" | "background">("logo");
 
@@ -116,19 +117,30 @@ export function CardEditor({ id }: { id: string }) {
     return () => { alive = false; };
   }, [id]);
 
-  const flush = useCallback(async () => {
+  const flush = useCallback(async (): Promise<void> => {
+    // Saves run one at a time so an older request can never land after a newer one.
+    while (inFlight.current) await inFlight.current;
     const body = pending.current;
     if (!body) return;
     pending.current = null;
     setStatus("saving");
+    const run = (async () => {
+      try {
+        const saved = await api.cards.update(id, body);
+        if (!pending.current) setCard(saved);
+        setStatus(pending.current ? "dirty" : "saved");
+      } catch (e) {
+        // Newer edits win; only keep fields that haven't been edited since.
+        pending.current = { ...body, ...(pending.current ?? {}) };
+        setStatus("error");
+        toast(errorMessage(e), "danger");
+      }
+    })();
+    inFlight.current = run;
     try {
-      const saved = await api.cards.update(id, body);
-      setCard(saved);
-      setStatus(pending.current ? "dirty" : "saved");
-    } catch (e) {
-      pending.current = { ...body, ...(pending.current ?? {}) };
-      setStatus("error");
-      toast(errorMessage(e), "danger");
+      await run;
+    } finally {
+      inFlight.current = null;
     }
   }, [id, toast]);
 
@@ -232,7 +244,7 @@ export function CardEditor({ id }: { id: string }) {
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" className="btn btn-primary" onClick={() => setSheet("share")}><IconShare />Share</button>
           <Link href={`/print/${id}`} className="btn"><IconPrint /><span className="hidden sm:inline">Print</span><span className="sr-only sm:hidden">Print</span></Link>
-          <button type="button" className="btn" onClick={() => setSheet("publish")}><IconGallery /><span className="hidden sm:inline">Publish</span><span className="sr-only sm:hidden">Publish to gallery</span></button>
+          <button type="button" className="btn" onClick={() => { window.clearTimeout(timer.current); void flush(); setSheet("publish"); }}><IconGallery /><span className="hidden sm:inline">Publish</span><span className="sr-only sm:hidden">Publish to gallery</span></button>
           <button type="button" className="btn btn-icon" onClick={togglePrimary} aria-pressed={card.primary} aria-label={card.primary ? "Primary card. Unset primary" : "Set as primary card"} title={card.primary ? "Primary card" : "Set as primary"}>{card.primary ? <IconStarFill className="text-[var(--color-champagne)]" /> : <IconStar />}</button>
           <button type="button" className="btn btn-icon btn-danger" onClick={() => setSheet("delete")} aria-label="Delete card"><IconTrash /></button>
         </div>
@@ -261,18 +273,18 @@ export function CardEditor({ id }: { id: string }) {
               <>
                 <Group title="Identity">
                   <div className="grid gap-3.5 sm:grid-cols-2">
-                    <Field label="Name" className="sm:col-span-2"><input className="input" value={c.name} onChange={(e) => setContent({ name: e.target.value })} /></Field>
-                    <Field label="Title"><input className="input" value={c.title ?? ""} onChange={(e) => setContent({ title: e.target.value })} /></Field>
-                    <Field label="Company"><input className="input" value={c.company ?? ""} onChange={(e) => setContent({ company: e.target.value })} /></Field>
+                    <Field label="Name" className="sm:col-span-2"><input className="input" value={c.name} maxLength={80} onChange={(e) => setContent({ name: e.target.value })} /></Field>
+                    <Field label="Title"><input className="input" value={c.title ?? ""} maxLength={100} onChange={(e) => setContent({ title: e.target.value })} /></Field>
+                    <Field label="Company"><input className="input" value={c.company ?? ""} maxLength={100} onChange={(e) => setContent({ company: e.target.value })} /></Field>
                     <Field label="Tagline" className="sm:col-span-2"><input className="input" value={c.tagline ?? ""} onChange={(e) => setContent({ tagline: e.target.value })} maxLength={80} /></Field>
                   </div>
                 </Group>
                 <Group title="Contact">
                   <div className="grid gap-3.5 sm:grid-cols-2">
-                    <Field label="Email"><input className="input" type="email" inputMode="email" value={c.email ?? ""} onChange={(e) => setContent({ email: e.target.value })} /></Field>
-                    <Field label="Phone"><input className="input" type="tel" inputMode="tel" value={c.phone ?? ""} onChange={(e) => setContent({ phone: e.target.value })} /></Field>
-                    <Field label="Website"><input className="input" inputMode="url" value={c.website ?? ""} onChange={(e) => setContent({ website: e.target.value })} /></Field>
-                    <Field label="Address"><input className="input" value={c.address ?? ""} onChange={(e) => setContent({ address: e.target.value })} /></Field>
+                    <Field label="Email"><input className="input" type="email" inputMode="email" value={c.email ?? ""} maxLength={254} onChange={(e) => setContent({ email: e.target.value })} /></Field>
+                    <Field label="Phone"><input className="input" type="tel" inputMode="tel" value={c.phone ?? ""} maxLength={40} onChange={(e) => setContent({ phone: e.target.value })} /></Field>
+                    <Field label="Website"><input className="input" inputMode="url" value={c.website ?? ""} maxLength={300} onChange={(e) => setContent({ website: e.target.value })} /></Field>
+                    <Field label="Address"><input className="input" value={c.address ?? ""} maxLength={300} onChange={(e) => setContent({ address: e.target.value })} /></Field>
                   </div>
                 </Group>
                 <Group title="Links">
@@ -282,7 +294,7 @@ export function CardEditor({ id }: { id: string }) {
                         <select className="input !w-[128px] flex-none" value={s.platform} aria-label="Platform" onChange={(e) => setContent({ socials: c.socials.map((x, j) => (j === i ? { ...x, platform: e.target.value as SocialLink["platform"] } : x)) })}>
                           {PLATFORMS.map((p) => <option key={p} value={p}>{p === "x" ? "X" : p.charAt(0).toUpperCase() + p.slice(1)}</option>)}
                         </select>
-                        <input className="input min-w-0 flex-1" placeholder="https://" inputMode="url" aria-label="Link URL" value={s.url} onChange={(e) => setContent({ socials: c.socials.map((x, j) => (j === i ? { ...x, url: e.target.value } : x)) })} />
+                        <input className="input min-w-0 flex-1" placeholder="https://" inputMode="url" aria-label="Link URL" maxLength={500} value={s.url} onChange={(e) => setContent({ socials: c.socials.map((x, j) => (j === i ? { ...x, url: e.target.value } : x)) })} />
                         <button type="button" className="btn btn-icon flex-none" aria-label="Remove link" onClick={() => setContent({ socials: c.socials.filter((_, j) => j !== i) })}><IconClose size={16} /></button>
                       </li>
                     ))}
@@ -451,7 +463,7 @@ export function CardEditor({ id }: { id: string }) {
       </div>
 
       <ShareSheet card={card} open={sheet === "share"} onClose={() => setSheet(null)} />
-      <PublishSheet card={{ ...card, name }} open={sheet === "publish"} onClose={() => setSheet(null)} />
+      <PublishSheet key={sheet === "publish" ? "open" : "closed"} card={{ ...card, name }} open={sheet === "publish"} onClose={() => setSheet(null)} />
       <ConfirmSheet open={sheet === "delete"} onClose={() => setSheet(null)} onConfirm={remove} busy={busy} title="Delete this card?" body="Its link and QR code will stop working, and it will disappear from the holders of people who saved it. This can't be undone." confirmLabel="Delete Card" />
     </div>
   );

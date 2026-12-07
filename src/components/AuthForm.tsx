@@ -10,7 +10,10 @@ import { Logo } from "@/components/icons";
 import { Card3D } from "@/components/card/Card3D";
 import { HERO_SPECS } from "@/components/landing/hero-specs";
 
-const safeNext = (n: string | null) => (n && n.startsWith("/") && !n.startsWith("//") ? n : "/holder");
+/** Only same-site paths. Rejects "//evil.com" and "/\evil.com" (browsers read a backslash as a slash). */
+const BACKSLASH = 92;
+const safeNext = (n: string | null) =>
+  n && n[0] === "/" && n[1] !== "/" && n.charCodeAt(1) !== BACKSLASH && !/[\u0000-\u001f]/.test(n) ? n : "/holder";
 
 export function AuthForm({ mode }: { mode: "login" | "signup" }) {
   const params = useSearchParams();
@@ -65,7 +68,10 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
           <Field label="Email">
             <input className="input" type="email" inputMode="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required placeholder="you@company.com" />
           </Field>
-          <Field label="Password" hint={signup ? "At least 8 characters." : undefined}>
+          <Field
+            label="Password"
+            hint={signup ? "At least 8 characters." : <Link href="/forgot" className="inline-flex min-h-11 items-center font-medium text-[var(--color-champagne)] hover:underline">Forgot password?</Link>}
+          >
             <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={signup ? "new-password" : "current-password"} required minLength={signup ? 8 : undefined} />
           </Field>
           {error && <p role="alert" className="rounded-xl border px-3.5 py-2.5 text-[13.5px]" style={{ color: "var(--color-oxblood-soft)", background: "rgba(125,58,61,0.2)", borderColor: "rgba(211,161,156,0.22)" }}>{error}</p>}

@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState } from "react";
 import { HOLDER_SLOT_SIZE, type UserSettings } from "@/lib/types";
 import { api, errorMessage } from "@/lib/client/api";
 import { useSession, useToast } from "@/components/providers";
-import { ConfirmSheet, Field, PageHeader, Spinner, Switch } from "@/components/ui";
-import { IconCheck, IconGem, IconHolder, IconLogout, IconPlus, IconSparkle, IconUser } from "@/components/icons";
+import { ConfirmSheet, PageHeader, Spinner, Switch } from "@/components/ui";
+import { IconGem, IconHolder, IconLogout, IconPlus, IconUser } from "@/components/icons";
 
 function Section({ icon, title, children, description }: { icon: React.ReactNode; title: string; description?: string; children: React.ReactNode }) {
   return (
@@ -26,22 +26,12 @@ export default function SettingsPage() {
   const toast = useToast();
   const { user, setUser, refresh } = useSession();
   const [settings, setSettings] = useState<UserSettings | null>(null);
-  const [baseUrl, setBaseUrl] = useState("");
-  const [model, setModel] = useState("");
-  const [apiKey, setApiKey] = useState("");
-  const [vision, setVision] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [premiumBusy, setPremiumBusy] = useState(false);
   const [expanding, setExpanding] = useState(false);
   const [confirmOut, setConfirmOut] = useState(false);
 
   useEffect(() => {
-    api.settings.get().then((s) => {
-      setSettings(s);
-      setBaseUrl(s.llm?.baseUrl ?? "");
-      setModel(s.llm?.model ?? "");
-      setVision(!!s.llm?.vision);
-    }).catch((e) => toast(errorMessage(e), "danger"));
+    api.settings.get().then(setSettings).catch((e) => toast(errorMessage(e), "danger"));
   }, [toast]);
 
   const togglePremium = async (premium: boolean) => {
@@ -54,32 +44,6 @@ export default function SettingsPage() {
       toast(errorMessage(e), "danger");
     } finally {
       setPremiumBusy(false);
-    }
-  };
-
-  const saveLlm = async (e: FormEvent) => {
-    e.preventDefault();
-    setSaving(true);
-    try {
-      const s = await api.settings.update({ llm: { baseUrl: baseUrl.trim(), model: model.trim(), vision, ...(apiKey ? { apiKey } : {}) } });
-      setSettings(s);
-      setApiKey("");
-      toast("AI settings saved", "success");
-    } catch (err) {
-      toast(errorMessage(err), "danger");
-    } finally {
-      setSaving(false);
-    }
-  };
-  const clearKey = async () => {
-    setSaving(true);
-    try {
-      setSettings(await api.settings.update({ llm: { apiKey: "" } }));
-      toast("API key removed. The offline generator will be used.");
-    } catch (err) {
-      toast(errorMessage(err), "danger");
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -143,29 +107,6 @@ export default function SettingsPage() {
             </div>
             <button type="button" className="btn" onClick={addHolder} disabled={expanding}>{expanding ? <Spinner /> : <IconPlus />}Add Holder</button>
           </div>
-        </Section>
-
-        <Section icon={<IconSparkle />} title="AI Generator" description="Connect any OpenAI-compatible model to design cards. Leave everything empty to use the built-in offline generator — it works without a key.">
-          <form onSubmit={saveLlm} className="flex flex-col gap-4">
-            <div className="flex items-center gap-2">
-              <span className={`chip ${settings?.llm?.hasKey ? "chip-sage" : ""}`}>{settings?.llm?.hasKey ? <><IconCheck size={13} />API key saved</> : "Offline generator in use"}</span>
-            </div>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Base URL" hint="For example https://openrouter.ai/api/v1"><input className="input" inputMode="url" placeholder="https://api.example.com/v1" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} autoComplete="off" spellCheck={false} /></Field>
-              <Field label="Model" hint="Any chat model the endpoint offers."><input className="input" placeholder="model-name" value={model} onChange={(e) => setModel(e.target.value)} autoComplete="off" spellCheck={false} /></Field>
-            </div>
-            <Field label="API key" hint={settings?.llm?.hasKey ? "A key is saved. Enter a new one to replace it. It's never shown again." : "Stored on the server and never sent back to the browser."}>
-              <input className="input" type="password" placeholder={settings?.llm?.hasKey ? "••••••••••••" : "Paste your key"} value={apiKey} onChange={(e) => setApiKey(e.target.value)} autoComplete="off" />
-            </Field>
-            <div className="flex items-center justify-between gap-4 rounded-2xl border border-white/8 bg-white/[0.03] px-4 py-3">
-              <div><p className="text-[14.5px] font-medium">Model can see images</p><p className="text-3 text-[12.5px]">Sends your reference image to the model for style cues.</p></div>
-              <Switch label="Model can see images" checked={vision} onChange={setVision} />
-            </div>
-            <div className="flex flex-wrap justify-end gap-2.5">
-              {settings?.llm?.hasKey && <button type="button" className="btn btn-danger" onClick={clearKey} disabled={saving}>Remove Key</button>}
-              <button type="submit" className="btn btn-primary" disabled={saving || !settings}>{saving && <Spinner />}Save AI Settings</button>
-            </div>
-          </form>
         </Section>
 
         <div className="flex justify-center pt-2">

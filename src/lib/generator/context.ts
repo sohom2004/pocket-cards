@@ -2,8 +2,10 @@
  * Business-website context extraction for the generator.
  * Fetches a page server-side with SSRF guards and pulls out brand signals.
  */
-import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
+import { lookup as dnsLookup, type LookupAddress } from "node:dns";
+import http, { type IncomingMessage } from "node:http";
+import https from "node:https";
+import { isIP, type LookupFunction } from "node:net";
 import { hexToHsl, isNeutral, parseColor } from "./color";
 import { decodeEntities } from "./sanitize";
 import type { SocialLink } from "../types";
@@ -102,12 +104,45 @@ function ipv4Private(ip: string): boolean {
   );
 }
 
+/** Expands any IPv6 text form (incl. "::" and a dotted IPv4 tail) to 8 numbers, or null. */
+function ipv6Words(ip: string): number[] | null {
+  let s = ip.toLowerCase().split("%")[0];
+  const dotted = s.match(/(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (dotted) {
+    const [a, b, c, d] = dotted.slice(1).map(Number);
+    if ([a, b, c, d].some((n) => n > 255)) return null;
+    s = s.slice(0, dotted.index) + ((a << 8) | b).toString(16) + ":" + ((c << 8) | d).toString(16);
+  }
+  const halves = s.split("::");
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const missing = 8 - head.length - tail.length;
+  if (halves.length === 1 ? missing !== 0 : missing < 1) return null;
+  const words = [...head, ...Array(halves.length === 2 ? missing : 0).fill("0"), ...tail].map((h) => parseInt(h, 16));
+  return words.length === 8 && words.every((w) => Number.isInteger(w) && w >= 0 && w <= 0xffff) ? words : null;
+}
+
 function ipv6Private(ip: string): boolean {
-  const s = ip.toLowerCase();
-  if (s === "::" || s === "::1") return true;
-  const mapped = s.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) return ipv4Private(mapped[1]);
-  return /^(fc|fd|fe8|fe9|fea|feb|ff)/.test(s) || s.startsWith("64:ff9b:") || s.startsWith("2001:db8");
+  const w = ipv6Words(ip);
+  if (!w) return true;
+  const zeros = (n: number) => w.slice(0, n).every((x) => x === 0);
+  // IPv4 carried inside IPv6 (::ffff:a.b.c.d mapped, ::a.b.c.d compatible, 64:ff9b::/96 NAT64):
+  // judge the embedded IPv4 address, whatever text form it was written in.
+  const embedded = (zeros(5) && w[5] === 0xffff) || zeros(6) || (w[0] === 0x64 && w[1] === 0xff9b && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0);
+  if (embedded) {
+    if (zeros(6) && w[6] === 0 && w[7] <= 1) return true; // :: and ::1
+    return ipv4Private(`${w[6] >> 8}.${w[6] & 255}.${w[7] >> 8}.${w[7] & 255}`);
+  }
+  const first = w[0];
+  return (
+    (first & 0xfe00) === 0xfc00 || // fc00::/7 unique local
+    (first & 0xffc0) === 0xfe80 || // fe80::/10 link local
+    (first & 0xffc0) === 0xfec0 || // fec0::/10 site local (deprecated)
+    (first & 0xff00) === 0xff00 || // multicast
+    (first === 0x2001 && w[1] === 0x0db8) || // documentation
+    (first === 0x2002) // 6to4 can tunnel to any IPv4, including private ones
+  );
 }
 
 export function isPrivateIp(ip: string): boolean {
@@ -117,19 +152,48 @@ export function isPrivateIp(ip: string): boolean {
   return true;
 }
 
-/** Throws if the URL points at localhost / private network space. */
+/** Throws if the URL is not http(s) or names a local host. Addresses are checked at connect time. */
 export async function assertPublicUrl(u: URL): Promise<void> {
   if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("Only http(s) URLs are allowed");
   const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {
     throw new Error("Refusing to fetch a local address");
   }
-  if (isIP(host)) {
-    if (isPrivateIp(host)) throw new Error("Refusing to fetch a private address");
-    return;
-  }
-  const addrs = await lookup(host, { all: true });
-  if (!addrs.length || addrs.some((a) => isPrivateIp(a.address))) throw new Error("Refusing to fetch a private address");
+  if (isIP(host) && isPrivateIp(host)) throw new Error("Refusing to fetch a private address");
+}
+
+/**
+ * DNS lookup used for the actual connection. Every resolved address is checked, and the socket
+ * connects to the address that was checked, so a name that answers "public" first and "private"
+ * on the next lookup (DNS rebinding) can't slip through.
+ */
+const guardedLookup: LookupFunction = (hostname, options, callback) => {
+  const timer = setTimeout(() => callback(new Error("DNS lookup timed out"), "", 4), TIMEOUT_MS);
+  dnsLookup(hostname, { all: true, family: options.family as 0 | 4 | 6 | undefined }, (err, addrs) => {
+    clearTimeout(timer);
+    if (err) return callback(err, "", 4);
+    const list = addrs as LookupAddress[];
+    if (!list.length || list.some((a) => isPrivateIp(a.address))) {
+      return callback(new Error("Refusing to fetch a private address"), "", 4);
+    }
+    if (options.all) return (callback as unknown as (e: null, a: LookupAddress[]) => void)(null, list);
+    callback(null, list[0].address, list[0].family);
+  });
+};
+
+interface RawResponse { status: number; headers: Record<string, string>; body: IncomingMessage }
+
+function request(url: URL, headers: Record<string, string>, signal: AbortSignal): Promise<RawResponse> {
+  return new Promise((resolve, reject) => {
+    const mod = url.protocol === "https:" ? https : http;
+    const req = mod.request(url, { method: "GET", headers, lookup: guardedLookup, signal, agent: false }, (res) => {
+      const h: Record<string, string> = {};
+      for (const [k, v] of Object.entries(res.headers)) if (v !== undefined) h[k.toLowerCase()] = Array.isArray(v) ? v.join(", ") : String(v);
+      resolve({ status: res.statusCode ?? 0, headers: h, body: res });
+    });
+    req.on("error", reject);
+    req.end();
+  });
 }
 
 /** fetch() with SSRF checks on every redirect hop, timeout and byte cap. Returns text. */
@@ -144,50 +208,37 @@ export async function safeFetchBytes(start: URL, accept: string, max: number): P
   let url = start;
   for (let hop = 0; hop < 5; hop++) {
     await assertPublicUrl(url);
-    const res = await fetch(url, {
-      redirect: "manual",
-      signal,
-      headers: { "user-agent": UA, accept, "accept-language": "en;q=0.9,*;q=0.5" },
-    });
+    const res = await request(url, { "user-agent": UA, accept, "accept-language": "en;q=0.9,*;q=0.5", "accept-encoding": "identity" }, signal);
     if (res.status >= 300 && res.status < 400) {
-      const loc = res.headers.get("location");
-      await res.body?.cancel().catch(() => {});
+      res.body.destroy();
+      const loc = res.headers.location;
       if (!loc) throw new Error(`Redirect without location (${res.status})`);
       url = new URL(loc, url);
       continue;
     }
-    if (!res.ok) {
-      await res.body?.cancel().catch(() => {});
-      throw new Error(`Website responded ${res.status}`);
+    if (res.status < 200 || res.status >= 300) {
+      res.body.destroy();
+      throw new Error("Website could not be read");
     }
-    const contentType = res.headers.get("content-type") ?? "";
-    const bytes = await readCapped(res, max);
-    return { url, bytes, contentType };
+    const bytes = await readCapped(res.body, max);
+    return { url, bytes, contentType: res.headers["content-type"] ?? "" };
   }
   throw new Error("Too many redirects");
 }
 
-async function readCapped(res: Response, max: number): Promise<Uint8Array> {
-  if (!res.body) return new Uint8Array(0);
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
+async function readCapped(body: IncomingMessage, max: number): Promise<Uint8Array> {
+  const chunks: Buffer[] = [];
   let total = 0;
-  while (total < max) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    total += value.byteLength;
+  try {
+    for await (const chunk of body as AsyncIterable<Buffer>) {
+      chunks.push(chunk);
+      total += chunk.byteLength;
+      if (total >= max) break;
+    }
+  } finally {
+    body.destroy();
   }
-  await reader.cancel().catch(() => {});
-  const buf = new Uint8Array(Math.min(total, max));
-  let off = 0;
-  for (const c of chunks) {
-    const take = Math.min(c.byteLength, buf.length - off);
-    buf.set(c.subarray(0, take), off);
-    off += take;
-    if (off >= buf.length) break;
-  }
-  return buf;
+  return new Uint8Array(Buffer.concat(chunks).subarray(0, max));
 }
 
 /* ------------------------------ extraction ------------------------------ */
@@ -199,7 +250,7 @@ export const attr = (tag: string, name: string): string | undefined => {
 };
 
 function metaContent(html: string, key: string): string | undefined {
-  const tags = html.match(/<meta\b[^>]*>/gi) ?? [];
+  const tags = html.match(/<meta\b[^>]{0,1000}>/gi) ?? [];
   for (const t of tags) {
     const n = (attr(t, "name") ?? attr(t, "property") ?? attr(t, "itemprop") ?? "").toLowerCase();
     if (n === key) {
@@ -224,7 +275,7 @@ export function extractVisibleText(html: string, max = 1500): string {
   const text = html
     .replace(/<(script|style|noscript|svg|template|iframe|head)\b[\s\S]*?<\/\1\s*>/gi, " ")
     .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/section|\/header|\/footer)\b[^>]*>/gi, ". ")
+    .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/section|\/header|\/footer)\b[^>]{0,1000}>/gi, ". ")
     .replace(/<[^>]+>/g, " ");
   return decodeEntities(text)
     .replace(/\s+/g, " ")
@@ -237,7 +288,7 @@ export function extractVisibleText(html: string, max = 1500): string {
 /** All CSS on the page: <style> blocks, style="" attributes, plus any fetched external stylesheets. */
 export function collectCss(html: string, extraCss = ""): string {
   const sources: string[] = [];
-  for (const m of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)) sources.push(m[1]);
+  for (const m of html.matchAll(/<style\b[^>]{0,1000}>([\s\S]*?)<\/style\s*>/gi)) sources.push(m[1]);
   for (const m of html.matchAll(/\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) sources.push(m[1] ?? m[2] ?? "");
   if (extraCss) sources.push(extraCss);
   return sources.join("\n").slice(0, 1_200_000);
@@ -321,7 +372,7 @@ export function extractColors(html: string, limit = 6, extraCss = ""): string[] 
 
 export function extractContext(html: string, base: URL, extraCss = ""): SiteContext {
   const head = html.slice(0, 200000);
-  const titleRaw = head.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1];
+  const titleRaw = head.match(/<title\b[^>]{0,1000}>([\s\S]*?)<\/title>/i)?.[1];
   const title = titleRaw ? decodeEntities(titleRaw).replace(/\s+/g, " ").trim().slice(0, 160) : undefined;
   const description = (metaContent(head, "description") ?? metaContent(head, "og:description"))?.slice(0, 400);
   const siteName = metaContent(head, "og:site_name")?.slice(0, 100) ?? metaContent(head, "application-name")?.slice(0, 100);
@@ -329,7 +380,7 @@ export function extractContext(html: string, base: URL, extraCss = ""): SiteCont
   const theme = parseColor(metaContent(head, "theme-color") ?? metaContent(head, "msapplication-tilecolor"));
 
   const icons: Array<{ url: string; score: number }> = [];
-  for (const t of head.match(/<link\b[^>]*>/gi) ?? []) {
+  for (const t of head.match(/<link\b[^>]{0,1000}>/gi) ?? []) {
     const rel = (attr(t, "rel") ?? "").toLowerCase();
     if (!/icon|logo|mask-icon/.test(rel)) continue;
     const url = absolutise(attr(t, "href"), base);
@@ -339,7 +390,7 @@ export function extractContext(html: string, base: URL, extraCss = ""): SiteCont
     icons.push({ url, score });
   }
   // <img> tags that look like a logo
-  for (const t of html.match(/<img\b[^>]*>/gi)?.slice(0, 80) ?? []) {
+  for (const t of html.match(/<img\b[^>]{0,1000}>/gi)?.slice(0, 80) ?? []) {
     const hay = `${attr(t, "src") ?? ""} ${attr(t, "alt") ?? ""} ${attr(t, "class") ?? ""} ${attr(t, "id") ?? ""}`.toLowerCase();
     if (!hay.includes("logo")) continue;
     const url = absolutise(attr(t, "src"), base);
@@ -366,7 +417,7 @@ export function extractContext(html: string, base: URL, extraCss = ""): SiteCont
     .slice(0, 5);
 
   const socials: SocialLink[] = [];
-  for (const t of html.match(/<a[^>]*>/gi)?.slice(0, 600) ?? []) {
+  for (const t of html.match(/<a\b[^>]{0,1000}>/gi)?.slice(0, 600) ?? []) {
     const url = absolutise(attr(t, "href"), base);
     if (!url) continue;
     const platform = socialPlatformFor(url);
@@ -398,7 +449,7 @@ export function extractContext(html: string, base: URL, extraCss = ""): SiteCont
 /** Linked stylesheets (most sites keep their brand colours and fonts there, not inline). */
 function stylesheetUrls(html: string, base: URL, max = 4): URL[] {
   const out: URL[] = [];
-  for (const t of html.slice(0, 300000).match(/<link\b[^>]*>/gi) ?? []) {
+  for (const t of html.slice(0, 300000).match(/<link\b[^>]{0,1000}>/gi) ?? []) {
     if (!/\bstylesheet\b/i.test(attr(t, "rel") ?? "")) continue;
     const href = absolutise(attr(t, "href"), base);
     if (!href || !/^https?:/i.test(href) || /fonts\.googleapis\.com/i.test(href)) continue;

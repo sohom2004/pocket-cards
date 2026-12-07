@@ -184,7 +184,7 @@ export default function NewCardPage() {
       useSiteLogo: useSiteLogo && (!brand?.logoUrl || logo?.url === brand.logoUrl),
       variants: 3,
       seed: Math.floor(Math.random() * 2147483647),
-      avoid: previous ? previous.variants.map(fingerprint) : undefined,
+      avoid: previous ? previous.variants.map(fingerprint).slice(-60) : undefined, // server caps the list at 60
     };
     try {
       const next = await api.generate(body);
@@ -296,11 +296,11 @@ export default function NewCardPage() {
                 <h2 id="s2a" className="text-[20px] font-semibold">Your details</h2>
                 <p className="text-2 mt-1.5 text-[14.5px]">These appear on every design. You can edit them later.</p>
                 <div className="mt-6 grid gap-4 sm:grid-cols-2">
-                  <Field label="Name" className="sm:col-span-2"><input className="input" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" required /></Field>
-                  <Field label="Title"><input className="input" value={title} onChange={(e) => setTitle(e.target.value)} autoComplete="organization-title" placeholder="Principal Designer" /></Field>
-                  <Field label="Company"><input className="input" value={company} onChange={(e) => setCompany(e.target.value)} autoComplete="organization" /></Field>
-                  <Field label="Email"><input className="input" type="email" inputMode="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" /></Field>
-                  <Field label="Phone"><input className="input" type="tel" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} autoComplete="tel" /></Field>
+                  <Field label="Name" className="sm:col-span-2"><input className="input" value={name} maxLength={80} onChange={(e) => setName(e.target.value)} autoComplete="name" required /></Field>
+                  <Field label="Title"><input className="input" value={title} maxLength={100} onChange={(e) => setTitle(e.target.value)} autoComplete="organization-title" placeholder="Principal Designer" /></Field>
+                  <Field label="Company"><input className="input" value={company} maxLength={100} onChange={(e) => setCompany(e.target.value)} autoComplete="organization" /></Field>
+                  <Field label="Email"><input className="input" type="email" inputMode="email" value={email} maxLength={254} onChange={(e) => setEmail(e.target.value)} autoComplete="email" /></Field>
+                  <Field label="Phone"><input className="input" type="tel" inputMode="tel" value={phone} maxLength={40} onChange={(e) => setPhone(e.target.value)} autoComplete="tel" /></Field>
                 </div>
               </section>
               <section className="panel p-5 sm:p-7" aria-labelledby="s2b">
@@ -415,7 +415,7 @@ export default function NewCardPage() {
                   <ul className="grid gap-x-6 gap-y-10 md:grid-cols-3">
                     {result.variants.map((v, i) => (
                       <motion.li key={i} initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ type: "spring", stiffness: 240, damping: 26, delay: (i % 3) * 0.09 }} className="flex flex-col">
-                        <CardFit spec={v.spec} aspect="16 / 11"><Card3D spec={v.spec} flipOnClick /></CardFit>
+                        <CardFit spec={v.spec} aspect="16 / 11"><Card3D spec={v.spec} flipOnClick ambient={false} /></CardFit>
                         <h2 className="mt-6 text-[17px] font-semibold">{v.name}</h2>
                         <p className="text-2 mt-1.5 flex-1 text-[14px] leading-relaxed">{v.rationale}</p>
                         <button type="button" className="btn mt-4" onClick={() => pick(i)} disabled={saving !== null}>{saving === i ? <Spinner /> : <IconCheck />}Use This Design</button>

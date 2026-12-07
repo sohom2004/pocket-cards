@@ -18,7 +18,7 @@ export const UpdateCardSchema = z
   .object({
     name: cardName.optional(),
     spec: CardSpecSchema.optional(),
-    primary: z.literal(true).optional(),
+    primary: z.boolean().optional(),
   })
   .refine((v) => v.name !== undefined || v.spec !== undefined || v.primary !== undefined, "nothing to update");
 

@@ -28,7 +28,7 @@ Uploads saved to `data/uploads/<id>.<ext>`, served by `GET /api/files/[id]`.
 
 ## Auth
 
-Email + password (scrypt via node:crypto). Session = random token in an httpOnly cookie
+Email + password (scrypt via node:crypto). Login/signup/forgot/reset are rate-limited in memory (`src/lib/server/ratelimit.ts`). Session = random token in an httpOnly cookie
 `pc_session`, stored in db with expiry (30 days). No external provider for now.
 
 ## Server helpers usable from Server Components (backend implements, UI imports)
@@ -52,9 +52,11 @@ getPublishedDesign(id: string): Promise<PublishedDesign | null>
 | POST `/api/auth/signup` | `{ name, email, password, handle? }` | `PublicUser` (sets cookie) |
 | POST `/api/auth/login` | `{ email, password }` | `PublicUser` (sets cookie) |
 | POST `/api/auth/logout` | — | `null` |
+| POST `/api/auth/forgot` | `{ email }` | `null`, always (no account enumeration); emails a 30-min single-use link via Resend, else logs it |
+| POST `/api/auth/reset` | `{ token, password }` | `PublicUser` (sets cookie; signs out all other sessions) — 400 `invalid_reset_token` |
 | GET `/api/me` | — | `PublicUser \| null` |
 | GET `/api/settings` | — | `UserSettings` |
-| PATCH `/api/settings` | `{ premium?: boolean, llm?: { baseUrl?, model?, apiKey?, vision? } }` | `UserSettings` |
+| PATCH `/api/settings` | `{ premium?: boolean }` | `UserSettings` (`llm.ready`: the shared AI provider is configured) |
 | GET `/api/cards` | — | `Card[]` (mine) |
 | POST `/api/cards` | `{ name, spec, remixOf? }` | `Card` |
 | GET `/api/cards/[id]` | — | `Card` (owner only) |
@@ -69,7 +71,7 @@ getPublishedDesign(id: string): Promise<PublishedDesign | null>
 | PATCH `/api/holder/[cardId]` | `{ note }` | `HeldCard` |
 | DELETE `/api/holder/[cardId]` | — | `null` |
 | POST `/api/holder/expand` | — | `PublicUser` (+1 holder; later gated by purchase) |
-| POST `/api/generate` | `GenerateRequest` | `GenerateResponse` (`custom` mode → 403 unless premium) |
+| POST `/api/generate` | `GenerateRequest` | `GenerateResponse` — signed-in only, 40/hour per user (`custom` mode → 403 unless premium) |
 | POST `/api/uploads` | multipart `file` (image ≤ 4 MB: png/jpg/webp/svg) | `{ id, url }` |
 | GET `/api/files/[id]` | — | the file |
 | GET `/api/gallery` | `?q=&tag=` | `PublishedDesign[]` |
@@ -104,10 +106,10 @@ Capacity = `user.holders * HOLDER_SLOT_SIZE` (10). Users start with 1 holder.
 ## Pages (UI)
 
 - `/` — landing (signed out) / redirect to `/holder` (signed in)
-- `/login`, `/signup`
+- `/login`, `/signup`, `/forgot`, `/reset?token=`
 - `/holder` — wallet-like card holder: stacked cards, swipe through, tap to open, capacity meter, "add holder"
 - `/cards` — my cards; `/cards/new` — generator wizard; `/cards/[id]` — editor
 - `/c/[slug]` — public single-card view (3D card, glow behind, hover anim, QR, save contact, add to holder)
 - `/print/[id]` — print layout at exact physical size (single + sheet, optional crop marks)
 - `/gallery` — published designs; use / remix
-- `/settings` — profile, premium toggle, LLM config, sign out
+- `/settings` — profile, premium toggle, AI status (read-only), sign out

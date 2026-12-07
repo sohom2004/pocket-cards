@@ -46,15 +46,17 @@ function ownCard(db: DbShape, userId: string, id: string): Card {
 export async function updateCard(
   user: { id: string; premium: boolean },
   id: string,
-  patch: { name?: string; spec?: CardSpec; primary?: true },
+  patch: { name?: string; spec?: CardSpec; primary?: boolean },
 ): Promise<Card> {
   const spec = patch.spec ? sanitizeCardSpec(patch.spec, user.premium) : undefined;
   return mutate((db) => {
     const card = ownCard(db, user.id, id);
     if (patch.name !== undefined) card.name = patch.name;
     if (spec) card.spec = spec;
-    if (patch.primary) {
+    if (patch.primary === true) {
       for (const c of db.cards) if (c.ownerId === user.id) c.primary = c.id === card.id;
+    } else if (patch.primary === false) {
+      card.primary = false;
     }
     card.updatedAt = nowIso();
     return card;

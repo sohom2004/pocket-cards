@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { AnimatePresence, animate, motion, useMotionValue, useReducedMotion, useTransform, type MotionValue, type PanInfo } from "motion/react";
 import { HOLDER_SLOT_SIZE, type HeldCard } from "@/lib/types";
+import { withScheme } from "@/lib/client/url";
 import { api, errorMessage, type HolderState } from "@/lib/client/api";
 import { useSession, useToast } from "@/components/providers";
 import { Card3D } from "@/components/card/Card3D";
@@ -274,8 +275,8 @@ function contactRows(entry: HeldCard) {
   const rows: Array<{ icon: React.ReactNode; label: string; value: string; href: string }> = [];
   if (c.email) rows.push({ icon: <IconMail />, label: "Email", value: c.email, href: `mailto:${c.email}` });
   if (c.phone) rows.push({ icon: <IconPhone />, label: "Phone", value: c.phone, href: `tel:${c.phone.replace(/[^+\d]/g, "")}` });
-  if (c.website) rows.push({ icon: <IconGlobe />, label: "Website", value: c.website.replace(/^https?:\/\//, ""), href: /^https?:\/\//.test(c.website) ? c.website : `https://${c.website}` });
-  for (const s of c.socials ?? []) if (s.url) rows.push({ icon: <IconLink />, label: s.label || s.platform.charAt(0).toUpperCase() + s.platform.slice(1), value: s.url.replace(/^https?:\/\/(www\.)?/, ""), href: s.url });
+  if (c.website) rows.push({ icon: <IconGlobe />, label: "Website", value: c.website.replace(/^https?:\/\//, ""), href: withScheme(c.website) });
+  for (const s of c.socials ?? []) if (s.url) rows.push({ icon: <IconLink />, label: s.label || s.platform.charAt(0).toUpperCase() + s.platform.slice(1), value: s.url.replace(/^https?:\/\/(www\.)?/, ""), href: withScheme(s.url) });
   return rows;
 }
 
@@ -421,7 +422,7 @@ function CardDetail({ entry, from, onClose, onRemoved, onNote }: { entry: HeldCa
 
           <label className="mt-5 block">
             <span className="field-label">Note</span>
-            <textarea className="input" rows={3} maxLength={600} placeholder="Where you met, what to follow up on…" value={note} onChange={(e) => setNote(e.target.value)} onBlur={saveNote} />
+            <textarea className="input" rows={3} maxLength={500} placeholder="Where you met, what to follow up on…" value={note} onChange={(e) => setNote(e.target.value)} onBlur={saveNote} />
           </label>
           <div className="mt-3 flex items-center justify-between gap-3">
             <button type="button" className="btn btn-danger btn-sm" onClick={() => setConfirm(true)}><IconTrash />Remove</button>

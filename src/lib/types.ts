@@ -247,8 +247,8 @@ export interface GenerateResponse {
 
 export interface UserSettings {
   premium: boolean;
-  /** Optional per-install LLM override; falls back to env vars. Key is never returned to the client. */
-  llm?: { baseUrl?: string; model?: string; hasKey: boolean; vision?: boolean };
+  /** The shared AI provider is configured on the server (env vars). Nothing about it is sent to the client. */
+  llm: { ready: boolean };
 }
 
 export const HOLDER_SLOT_SIZE = 10;

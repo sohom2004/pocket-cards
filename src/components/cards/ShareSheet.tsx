@@ -71,7 +71,7 @@ export function PublishSheet({ card, open, onClose }: { card: Card; open: boolea
 
   const toggle = (t: string) => setTags((cur) => (cur.includes(t) ? cur.filter((x) => x !== t) : cur.length < 6 ? [...cur, t] : cur));
   const addCustom = () => {
-    const t = custom.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "");
+    const t = custom.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "").slice(0, 24).replace(/-$/, "");
     if (t && !tags.includes(t)) toggle(t);
     setCustom("");
   };

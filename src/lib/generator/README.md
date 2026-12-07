@@ -14,7 +14,7 @@ The prompt is built from `src/lib/catalog.ts`, so new catalog ids need no prompt
 ## Plugging a provider
 
 Any OpenAI-compatible `POST {baseUrl}/chat/completions` endpoint works. Configure in `.env.local`
-(or per user in Settings → AI provider, which overrides env):
+(or the host's environment variables in production). One provider is shared by all users:
 
 | Provider | `LLM_BASE_URL` | `LLM_MODEL` example |
 |---|---|---|

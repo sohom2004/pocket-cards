@@ -12,6 +12,7 @@ import { toPublicUser } from "./users";
 export const SESSION_COOKIE = "pc_session";
 const SESSION_DAYS = 30;
 const MAX_AGE = SESSION_DAYS * 24 * 60 * 60;
+const MAX_SESSIONS = 20;
 
 const hashToken = (t: string) => createHash("sha256").update(t).digest("base64url");
 
@@ -27,6 +28,12 @@ export async function createSession(userId: string): Promise<void> {
       createdAt: nowIso(),
       expiresAt: new Date(now + MAX_AGE * 1000).toISOString(),
     });
+    // Keep at most the newest MAX_SESSIONS per user so repeated logins can't grow the store.
+    const mine = db.sessions.filter((s) => s.userId === userId);
+    if (mine.length > MAX_SESSIONS) {
+      const drop = new Set(mine.sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(0, mine.length - MAX_SESSIONS));
+      db.sessions = db.sessions.filter((s) => !drop.has(s));
+    }
   });
   const jar = await cookies();
   jar.set(SESSION_COOKIE, token, {

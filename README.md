@@ -53,14 +53,15 @@ The generator works with no configuration at all: without a key it uses the offl
 heuristic designer. To use a model, copy `.env.example` to `.env.local` and fill it in:
 
 ```bash
-LLM_BASE_URL=https://openrouter.ai/api/v1   # any OpenAI-compatible Chat Completions endpoint
+LLM_BASE_URL=https://integrate.api.nvidia.com/v1   # any OpenAI-compatible Chat Completions endpoint
 LLM_API_KEY=
-LLM_MODEL=google/gemini-2.5-flash-lite      # small, cheap models are fine
-LLM_VISION=false                            # true if the model accepts images
+LLM_MODEL=minimaxai/minimax-m3.1-flash          # small, cheap models are fine
+LLM_VISION=false                                # true if the model accepts images
 ```
 
-Each user can also set their own endpoint, model and key in **Settings**, which override
-the environment. The prompt is built from the catalog in `src/lib/catalog.ts`, so the
+This one provider and key are shared by every user: there is no per-user key, and the key
+never leaves the server. When hosting (Render, Vercel, Fly…), set the same variables in the
+host's environment settings instead of a file. The prompt is built from the catalog in `src/lib/catalog.ts`, so the
 model only ever picks from ids the renderer supports; anything invalid is normalised, and
 a failed call falls back to the offline designer.
 
