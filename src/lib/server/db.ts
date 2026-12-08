@@ -10,7 +10,7 @@
 import { randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { ensureState, readState, supabaseConfig, writeState, type SupabaseConfig } from "./supabase";
+import { ensureState, readState, readStateIfChanged, supabaseConfig, writeState, type SupabaseConfig } from "./supabase";
 import type { Card, HolderEntry, PublicUser, PublishedDesign } from "../types";
 
 export interface UserRecord extends PublicUser {
@@ -154,25 +154,39 @@ async function atomicWrite(file: string, contents: string): Promise<void> {
 
 interface RemoteCache {
   data: DbShape;
+  /** Version of the stored row this copy came from; -1 before the first load. */
   version: number;
-  at: number;
   queue: Promise<unknown>;
 }
 const rg = globalThis as typeof globalThis & { __pocketCardsRemote?: RemoteCache };
-/** Reads within this window reuse the last copy (one request often reads several times). */
-const REMOTE_TTL_MS = 1500;
 
 const toShape = (doc: unknown): DbShape => ({ ...empty(), ...((doc && typeof doc === "object" ? doc : {}) as Partial<DbShape>), version: 1 });
 
-async function remoteLoad(cfg: SupabaseConfig, fresh: boolean): Promise<{ data: DbShape; version: number }> {
+/**
+ * Current state from Supabase. Hosted deployments run several instances, and any of them may
+ * have saved since this one last looked, so a copy held in memory is never trusted on its own:
+ * every read asks for the row "unless it is still version N" and reuses the copy only when the
+ * answer is empty. (Serving the copy for a while without asking made a sign-in or a card added
+ * to a holder through one instance invisible to the others.) `full` always downloads the row.
+ */
+async function remoteLoad(cfg: SupabaseConfig, full: boolean): Promise<{ data: DbShape; version: number }> {
   const c = rg.__pocketCardsRemote;
-  if (!fresh && c && Date.now() - c.at < REMOTE_TTL_MS) return c;
-  let row = await readState(cfg);
-  if (!row) {
-    await ensureState(cfg, empty());
-    row = (await readState(cfg)) ?? { doc: empty(), version: 0 };
+  let row: { doc: unknown; version: number } | null;
+  if (!full && c && c.version >= 0) {
+    row = await readStateIfChanged(cfg, c.version);
+    // Unchanged. Hand out the newest copy we hold: a save of ours may have landed meanwhile.
+    if (!row) return rg.__pocketCardsRemote ?? c;
+  } else {
+    row = await readState(cfg);
+    if (!row) {
+      await ensureState(cfg, empty());
+      row = (await readState(cfg)) ?? { doc: empty(), version: 0 };
+    }
   }
-  const next = { data: toShape(row.doc), version: row.version, at: Date.now(), queue: c?.queue ?? Promise.resolve() };
+  // Versions only grow: never replace a newer copy (from a save that finished while we waited).
+  const held = rg.__pocketCardsRemote;
+  if (held && held.version > row.version) return held;
+  const next = { data: toShape(row.doc), version: row.version, queue: held?.queue ?? Promise.resolve() };
   rg.__pocketCardsRemote = next;
   return next;
 }
@@ -184,7 +198,7 @@ function remoteMutate<T>(cfg: SupabaseConfig, fn: (db: DbShape) => T | Promise<T
       const draft = structuredClone(data);
       const result = await fn(draft);
       if (await writeState(cfg, draft, version)) {
-        rg.__pocketCardsRemote = { data: draft, version: version + 1, at: Date.now(), queue: rg.__pocketCardsRemote?.queue ?? Promise.resolve() };
+        rg.__pocketCardsRemote = { data: draft, version: version + 1, queue: rg.__pocketCardsRemote?.queue ?? Promise.resolve() };
         return result;
       }
       // Another instance saved first: re-read and apply the change again.
@@ -192,7 +206,7 @@ function remoteMutate<T>(cfg: SupabaseConfig, fn: (db: DbShape) => T | Promise<T
     }
     throw new Error("Could not save: too many concurrent updates, please retry");
   };
-  const holder = (rg.__pocketCardsRemote ??= { data: empty(), version: -1, at: 0, queue: Promise.resolve() });
+  const holder = (rg.__pocketCardsRemote ??= { data: empty(), version: -1, queue: Promise.resolve() });
   const p = holder.queue.then(run, run);
   holder.queue = p.catch(() => {});
   return p;

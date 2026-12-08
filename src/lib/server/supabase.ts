@@ -65,6 +65,17 @@ export async function readState(cfg: SupabaseConfig): Promise<{ doc: unknown; ve
   return rows[0] ?? null;
 }
 
+/**
+ * The row only when its version is not `known`; null when our copy is still current. One small
+ * round trip in the common case, and the new document in the same round trip when it changed.
+ */
+export async function readStateIfChanged(cfg: SupabaseConfig, known: number): Promise<{ doc: unknown; version: number } | null> {
+  const res = await call(cfg, `/rest/v1/${TABLE}?id=eq.${ROW}&version=neq.${known}&select=doc,version`, { headers: { accept: "application/json" } });
+  if (!res.ok) await fail(res, "Reading app state");
+  const rows = (await res.json()) as Array<{ doc: unknown; version: number }>;
+  return rows[0] ?? null;
+}
+
 /** Create the row if missing (no-op when it exists). */
 export async function ensureState(cfg: SupabaseConfig, doc: unknown): Promise<void> {
   const res = await call(cfg, `/rest/v1/${TABLE}`, {
