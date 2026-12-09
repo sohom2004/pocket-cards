@@ -3,6 +3,7 @@
 import { useState, useSyncExternalStore } from "react";
 import type { Card } from "@/lib/types";
 import { api, errorMessage } from "@/lib/client/api";
+import { isNativeApp, nativeShare } from "@/lib/client/native";
 import { useToast } from "@/components/providers";
 import { Field, Sheet, Spinner } from "@/components/ui";
 import { IconCheck, IconCopy, IconDownload, IconShare } from "@/components/icons";
@@ -13,7 +14,7 @@ export function ShareSheet({ card, open, onClose }: { card: Card; open: boolean;
   const toast = useToast();
   // Browser-only facts, read without an effect: the server snapshot keeps hydration stable.
   const origin = useSyncExternalStore(subscribeNever, () => window.location.origin, () => "");
-  const canShare = useSyncExternalStore(subscribeNever, () => typeof navigator.share === "function", () => false);
+  const canShare = useSyncExternalStore(subscribeNever, () => typeof navigator.share === "function" || isNativeApp(), () => false);
   const url = `${origin}/c/${card.slug}`;
   const [copied, setCopied] = useState(false);
 
@@ -28,8 +29,11 @@ export function ShareSheet({ card, open, onClose }: { card: Card; open: boolean;
     }
   };
   const share = async () => {
+    const data = { title: `${card.spec.content.name} — Pocket Card`, text: `Here's my card.`, url };
+    // In the app this is the Android share sheet, whether or not the WebView has navigator.share.
+    if (nativeShare(data)) return;
     try {
-      await navigator.share({ title: `${card.spec.content.name} — Pocket Card`, text: `Here's my card.`, url });
+      await navigator.share(data);
     } catch {
       /* dismissed */
     }

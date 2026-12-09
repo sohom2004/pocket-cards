@@ -6,6 +6,7 @@ import { AnimatePresence, animate, motion, useMotionValue, useReducedMotion, use
 import { HOLDER_SLOT_SIZE, type HeldCard } from "@/lib/types";
 import { withScheme } from "@/lib/client/url";
 import { api, errorMessage, type HolderState } from "@/lib/client/api";
+import { haptic, nativeShare } from "@/lib/client/native";
 import { useSession, useToast } from "@/components/providers";
 import { Card3D } from "@/components/card/Card3D";
 import { CardRenderer } from "@/components/card/CardRenderer";
@@ -50,8 +51,9 @@ function StackCard({ entry, index, pos, spacing, width, active, hidden, onSelect
         aria-selected={active}
         tabIndex={-1}
         aria-label={`${c.name}${c.company ? `, ${c.company}` : ""}${active ? ". Open card" : ""}`}
-        className="block w-full cursor-pointer rounded-xl outline-none"
-        style={{ filter: dim, visibility: hidden ? "hidden" : "visible" }}
+        className="stack-card block w-full cursor-pointer rounded-xl outline-none"
+        // will-change keeps the dimming a compositor effect; without it every swipe frame re-rasters all the cards
+        style={{ filter: dim, willChange: "filter", visibility: hidden ? "hidden" : "visible" }}
         onClick={() => ref.current && onSelect(ref.current)}
         draggable={false}
       >
@@ -72,6 +74,7 @@ function StackCard({ entry, index, pos, spacing, width, active, hidden, onSelect
 function HolderStack({ entries, index, onIndex, onOpen, openId, label, used }: { entries: HeldCard[]; index: number; onIndex: (i: number) => void; onOpen: (entry: HeldCard, rect: Rect) => void; openId: string | null; label: string; used: number }) {
   const wrap = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(0);
+  const [vp, setVp] = useState({ w: 0, h: 0 });
   const pos = useMotionValue(index);
   const reduce = useReducedMotion();
   const dragStart = useRef(0);
@@ -84,10 +87,20 @@ function HolderStack({ entries, index, onIndex, onOpen, openId, label, used }: {
     const ro = new ResizeObserver(([e]) => setW(e.contentRect.width));
     ro.observe(el);
     setW(el.clientWidth);
-    return () => ro.disconnect();
+    const onResize = () => setVp({ w: window.innerWidth, h: window.innerHeight });
+    onResize();
+    window.addEventListener("resize", onResize);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", onResize);
+    };
   }, []);
 
-  const cardW = Math.max(220, Math.min(w * 0.74, 430));
+  // Sized from the width, but never so tall that the holder fills a short screen (phone in landscape).
+  // A tablet held upright has the room for a larger holder.
+  const maxByHeight = vp.h > 0 ? vp.h * 0.62 : 430;
+  const cap = vp.h > vp.w && w >= 600 ? 560 : 430;
+  const cardW = Math.max(Math.min(220, maxByHeight), Math.min(w * 0.74, cap, maxByHeight));
   const cardH = cardW / SLOT_ASPECT;
   const spacing = cardW * 0.42;
   const pocketW = Math.min(w, cardW * 2.3);
@@ -147,7 +160,9 @@ function HolderStack({ entries, index, onIndex, onOpen, openId, label, used }: {
   const onPanEnd = (_: PointerEvent, info: PanInfo) => {
     const v = -info.velocity.x / spacing;
     const projected = pos.get() + v * 0.18;
-    go(Math.round(projected), v);
+    const next = Math.max(0, Math.min(count - 1, Math.round(projected)));
+    if (next !== index) haptic("light"); // the card clicks into place (app only)
+    go(next, v);
     window.setTimeout(() => (dragged.current = false), 60);
   };
 
@@ -208,14 +223,14 @@ function HolderStack({ entries, index, onIndex, onOpen, openId, label, used }: {
           {/* smoked-glass front lip */}
           <div
             aria-hidden
-            className="pointer-events-none absolute left-1/2 overflow-hidden rounded-b-[30px] rounded-t-[14px]"
-            style={{ zIndex: 200, width: pocketW, marginLeft: -pocketW / 2, top: lipTop, height: stageH - lipTop, background: "linear-gradient(180deg, rgba(34,34,38,0.62) 0%, rgba(14,14,16,0.9) 100%)", backdropFilter: "blur(10px) saturate(1.3)", WebkitBackdropFilter: "blur(10px) saturate(1.3)", border: "1px solid rgba(255,255,255,0.1)", boxShadow: "inset 0 1px 0 rgba(255,255,255,0.22), inset 0 -20px 40px rgba(0,0,0,0.5), 0 -10px 30px -8px rgba(0,0,0,0.7), 0 30px 60px -20px rgba(0,0,0,0.9)" }}
+            className="holder-lip pointer-events-none absolute left-1/2 overflow-hidden rounded-b-[30px] rounded-t-[14px]"
+            style={{ zIndex: 200, width: pocketW, marginLeft: -pocketW / 2, top: lipTop, height: stageH - lipTop, border: "1px solid rgba(255,255,255,0.1)", boxShadow: "inset 0 1px 0 rgba(255,255,255,0.22), inset 0 -20px 40px rgba(0,0,0,0.5), 0 -10px 30px -8px rgba(0,0,0,0.7), 0 30px 60px -20px rgba(0,0,0,0.9)" }}
           >
             <div className="absolute inset-x-0 top-0 h-px" style={{ background: "linear-gradient(90deg, transparent, rgba(255,255,255,0.55) 30%, rgba(216,195,160,0.6) 50%, rgba(255,255,255,0.4) 70%, transparent)" }} />
             <div className="absolute inset-[9px] rounded-b-[22px] rounded-t-[8px] border border-dashed border-white/10" />
             <div className="absolute inset-x-0 bottom-0 flex items-end justify-between px-6 pb-5">
-              <span className="text-[10.5px] font-semibold uppercase tracking-[0.22em] text-white/40">{label}</span>
-              <span className="text-[10.5px] font-semibold uppercase tracking-[0.22em] text-white/40">{String(used).padStart(2, "0")} / {HOLDER_SLOT_SIZE}</span>
+              <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-white/45">{label}</span>
+              <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-white/45">{String(used).padStart(2, "0")} / {HOLDER_SLOT_SIZE}</span>
             </div>
           </div>
 
@@ -238,7 +253,7 @@ function HolderStack({ entries, index, onIndex, onOpen, openId, label, used }: {
 
 function Slots({ used, active, onPick }: { used: number; active: number; onPick: (i: number) => void }) {
   return (
-    <div className="flex items-center gap-[5px]" role="group" aria-label={`${used} of ${HOLDER_SLOT_SIZE} slots used`}>
+    <div className="flex w-full max-w-[330px] items-center gap-1 sm:w-auto sm:max-w-none sm:gap-[5px]" role="group" aria-label={`${used} of ${HOLDER_SLOT_SIZE} slots used`}>
       {Array.from({ length: HOLDER_SLOT_SIZE }, (_, i) => {
         const filled = i < used;
         return (
@@ -249,10 +264,10 @@ function Slots({ used, active, onPick }: { used: number; active: number; onPick:
             onClick={() => onPick(i)}
             aria-label={filled ? `Go to card ${i + 1}` : `Slot ${i + 1}, empty`}
             aria-current={i === active && filled ? "true" : undefined}
-            className="group relative grid h-11 w-[18px] place-items-center sm:w-[22px]"
+            className="group relative grid h-11 min-w-0 flex-1 place-items-center sm:w-[22px] sm:flex-none"
           >
             <span
-              className="block h-[22px] w-full rounded-[5px] transition-all duration-300"
+              className="block h-[22px] w-full max-w-[22px] rounded-[5px] transition-all duration-300"
               style={
                 filled
                   ? { background: i === active ? "linear-gradient(180deg,#f7f4ee,#d8c3a0)" : "rgba(244,241,236,0.34)", transform: i === active ? "translateY(-4px)" : "none", boxShadow: i === active ? "0 6px 16px -4px rgba(216,195,160,0.6)" : "none" }
@@ -336,6 +351,7 @@ function CardDetail({ entry, from, onClose, onRemoved, onNote }: { entry: HeldCa
 
   const share = async () => {
     const url = api.share.pageUrl(entry.card.slug);
+    if (nativeShare({ title: `${c.name} — Pocket Card`, url })) return;
     try {
       if (navigator.share) await navigator.share({ title: `${c.name} — Pocket Card`, url });
       else {
@@ -364,7 +380,7 @@ function CardDetail({ entry, from, onClose, onRemoved, onNote }: { entry: HeldCa
 
   return (
     <motion.div className="fixed inset-0 z-[110] overflow-y-auto overscroll-contain" role="dialog" aria-modal="true" aria-label={`${c.name}'s card`} initial={{ opacity: 1 }} exit={{ opacity: 1 }}>
-      <motion.div className="fixed inset-0 bg-black/75" style={{ backdropFilter: "blur(18px) saturate(1.2)", WebkitBackdropFilter: "blur(18px) saturate(1.2)" }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.3 }} onClick={onClose} aria-hidden />
+      <motion.div className="scrim-deep fixed inset-0" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.3 }} onClick={onClose} aria-hidden />
 
       <div className="relative mx-auto flex min-h-full w-full max-w-[1080px] flex-col items-center gap-7 px-5 pb-10 pt-[72px] lg:flex-row lg:items-center lg:gap-14 lg:px-10 lg:py-16">
         <button ref={closeBtn} type="button" onClick={onClose} className="btn btn-icon glass fixed right-4 top-4 z-10 sm:right-6 sm:top-6" aria-label="Close card"><IconClose /></button>
@@ -466,9 +482,9 @@ function EmptyHolder() {
             )}
           </motion.div>
         ))}
-        <div className="absolute inset-x-[2%] bottom-0 top-[58%] z-10 rounded-b-[30px] rounded-t-[14px] border border-white/10" style={{ background: "linear-gradient(180deg, rgba(34,34,38,0.62), rgba(14,14,16,0.92))", backdropFilter: "blur(10px)", WebkitBackdropFilter: "blur(10px)", boxShadow: "inset 0 1px 0 rgba(255,255,255,0.22), 0 -10px 30px -8px rgba(0,0,0,0.7)" }}>
+        <div className="absolute inset-x-[2%] bottom-0 top-[58%] z-10 rounded-b-[30px] rounded-t-[14px] border border-white/10" style={{ background: "linear-gradient(180deg, rgba(34,34,38,0.82), rgba(14,14,16,0.95))", boxShadow: "inset 0 1px 0 rgba(255,255,255,0.22), 0 -10px 30px -8px rgba(0,0,0,0.7)" }}>
           <div className="absolute inset-[9px] rounded-b-[22px] rounded-t-[8px] border border-dashed border-white/10" />
-          <div className="absolute inset-x-0 bottom-0 flex justify-between px-6 pb-4 text-[10.5px] font-semibold uppercase tracking-[0.22em] text-white/40"><span>Holder 01</span><span>00 / {HOLDER_SLOT_SIZE}</span></div>
+          <div className="absolute inset-x-0 bottom-0 flex justify-between px-6 pb-4 text-[11px] font-semibold uppercase tracking-[0.2em] text-white/45"><span>Holder 01</span><span>00 / {HOLDER_SLOT_SIZE}</span></div>
         </div>
       </div>
       <h2 className="text-[26px] font-semibold">Your holder is ready for its first card</h2>
@@ -494,6 +510,18 @@ export function HolderView() {
   const [index, setIndex] = useState(0);
   const [open, setOpen] = useState<{ entry: HeldCard; rect: Rect } | null>(null);
   const [expanding, setExpanding] = useState(false);
+  // Once an opened card has finished flying out, the holder behind it is fully covered on the
+  // low-power tier (opaque scrim), so it can stop being drawn until the card closes again.
+  const [covered, setCovered] = useState(false);
+  const isOpen = !!open;
+  useEffect(() => {
+    if (!isOpen) return;
+    const t = window.setTimeout(() => setCovered(true), 500);
+    return () => {
+      window.clearTimeout(t);
+      setCovered(false);
+    };
+  }, [isOpen]);
 
   const load = useCallback(async () => {
     try {
@@ -580,7 +608,7 @@ export function HolderView() {
         </div>
       ) : (
         <>
-          <div className="pt-6 sm:pt-8">
+          <div className="holder-under pt-6 sm:pt-8" data-covered={covered}>
             <HolderStack key={holder} entries={pageEntries} index={safeIndex} onIndex={setIndex} onOpen={(entry, rect) => setOpen({ entry, rect })} openId={open?.entry.cardId ?? null} label={label} used={pageEntries.length} />
           </div>
 
@@ -594,11 +622,11 @@ export function HolderView() {
                 </motion.div>
               )}
             </AnimatePresence>
-            <div className="mt-4 flex items-center gap-4">
+            <div className="mt-4 flex w-full items-center justify-center gap-4">
               <Slots used={pageEntries.length} active={safeIndex} onPick={setIndex} />
-              <span className="text-2 text-[13.5px] font-medium tabular-nums">{pageEntries.length}/{HOLDER_SLOT_SIZE}</span>
+              <span className="text-2 hidden text-[13.5px] font-medium tabular-nums sm:inline">{pageEntries.length}/{HOLDER_SLOT_SIZE}</span>
             </div>
-            <p className="text-3 mt-2 text-[12.5px]">Swipe or use arrow keys to browse. Tap the front card to open it.</p>
+            <p className="text-3 mt-2 text-[12.5px]"><span className="text-2 font-medium tabular-nums sm:hidden">{pageEntries.length} of {HOLDER_SLOT_SIZE} slots. </span><span className="coarse-only">Swipe to browse, tap the front card to open it.</span><span className="fine-only">Swipe or use arrow keys to browse. Tap the front card to open it.</span></p>
           </div>
         </>
       )}

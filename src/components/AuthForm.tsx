@@ -8,6 +8,7 @@ import { useSession } from "@/components/providers";
 import { Field, Spinner } from "@/components/ui";
 import { Logo } from "@/components/icons";
 import { Card3D } from "@/components/card/Card3D";
+import { CardRenderer } from "@/components/card/CardRenderer";
 import { HERO_SPECS } from "@/components/landing/hero-specs";
 
 /** Only same-site paths. Rejects "//evil.com" and "/\evil.com" (browsers read a backslash as a slash). */
@@ -53,7 +54,13 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
         <p className="text-2 mx-auto mt-12 max-w-[36ch] text-center text-[15px] leading-relaxed">{signup ? "One card that moves, shares with a tap, and never runs out." : "Everyone you've met, in one holder."}</p>
       </div>
       <div className="mx-auto w-full max-w-[420px]">
-        <Link href="/" className="mb-8 inline-flex items-center gap-2.5" aria-label="Pocket Cards home">
+        {/* The app opens on this screen when signed out: show what it is for (tall phones only). */}
+        {!signup && (
+          <div aria-hidden className="native-only mx-auto mb-7 hidden w-[60%] max-w-[230px] lg:!hidden [@media(min-height:760px)]:block" style={{ transform: "rotate(-3deg)" }}>
+            <CardRenderer spec={HERO_SPECS[0]} still />
+          </div>
+        )}
+        <Link href="/" className="mb-5 inline-flex min-h-11 items-center gap-2.5" aria-label="Pocket Cards home">
           <Logo size={30} />
           <span className="text-[17px] font-semibold tracking-tight">Pocket Cards</span>
         </Link>
@@ -80,6 +87,11 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
             {signup ? "Create Account" : "Sign In"}
           </button>
         </form>
+        {signup && (
+          <p className="text-3 mt-4 text-center text-[12.5px] leading-relaxed">
+            By creating an account you agree to the <Link href="/terms" className="-my-3.5 inline-block py-3.5 underline underline-offset-2 hover:text-[var(--text-1)]">Terms of Use</Link> and <Link href="/privacy" className="-my-3.5 inline-block py-3.5 underline underline-offset-2 hover:text-[var(--text-1)]">Privacy Policy</Link>.
+          </p>
+        )}
         <p className="text-2 mt-5 text-center text-[14.5px]">
           {signup ? "Already have an account?" : "New to Pocket Cards?"}{" "}
           <Link href={other} className="inline-flex min-h-11 items-center font-semibold text-[var(--color-champagne)] hover:underline">{signup ? "Sign in" : "Create an account"}</Link>

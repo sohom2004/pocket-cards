@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Card } from "@/lib/types";
 import { getEffect } from "@/lib/catalog";
 import { api, ApiError, errorMessage } from "@/lib/client/api";
+import { printPage } from "@/lib/client/native";
 import { CardRenderer } from "@/components/card/CardRenderer";
 import { cardGeometry } from "@/components/card/shape";
 import { Segmented, Switch } from "@/components/ui";
@@ -121,7 +122,7 @@ export function PrintView() {
         <div className="glass mx-auto flex max-w-[1180px] flex-wrap items-center gap-x-4 gap-y-2 rounded-[26px] py-2 pl-2 pr-2.5">
           <Link href={`/cards/${id}`} className="btn btn-ghost btn-sm !min-h-11"><IconChevronLeft />Editor</Link>
           <h1 className="mr-auto truncate text-[16px] font-semibold">Print “{card.name}”</h1>
-          <button type="button" className="btn btn-primary" onClick={() => window.print()}><IconPrint />Print / Save as PDF</button>
+          <button type="button" className="btn btn-primary" onClick={printPage}><IconPrint />Print / Save as PDF</button>
         </div>
       </header>
 

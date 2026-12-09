@@ -120,3 +120,9 @@ export async function getObject(cfg: SupabaseConfig, name: string): Promise<Buff
   if (!res.ok) await fail(res, "Reading image");
   return Buffer.from(await res.arrayBuffer());
 }
+
+export async function deleteObject(cfg: SupabaseConfig, name: string): Promise<void> {
+  const res = await call(cfg, objectPath(cfg, name), { method: "DELETE" });
+  await res.body?.cancel().catch(() => {});
+  if (!res.ok && res.status !== 404 && res.status !== 400) await fail(res, "Deleting image");
+}

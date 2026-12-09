@@ -42,7 +42,7 @@ export default function CardsPage() {
       {cards && cards.length > 0 && (
         <ul className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
           {cards.map((card) => (
-            <li key={card.id} className="panel group flex flex-col overflow-hidden">
+            <li key={card.id} className="panel cv-auto group flex flex-col overflow-hidden">
               <Link href={`/cards/${card.id}`} className="block rounded-t-[22px] px-7 pb-3 pt-7 transition-transform duration-500 ease-[var(--ease-spring)] hover:-translate-y-1" aria-label={`Edit ${card.name}`}>
                 <CardThumb spec={card.spec} slug={card.slug} />
               </Link>

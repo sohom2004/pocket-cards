@@ -3,6 +3,7 @@ import {
   Cormorant_Garamond, DM_Sans, Fraunces, IBM_Plex_Mono, Instrument_Serif, Inter, JetBrains_Mono, Manrope, Playfair_Display, Space_Grotesk, Syne, Unbounded,
 } from "next/font/google";
 import { Providers } from "@/components/providers";
+import { NATIVE_BOOT_SCRIPT } from "@/lib/client/native";
 import "./globals.css";
 
 // Every font in catalog FONTS, exposed under its cssVar. Inter doubles as the UI face.
@@ -37,7 +38,11 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`${fontVars} h-full antialiased`}>
+    <html lang="en" className={`${fontVars} h-full antialiased`} suppressHydrationWarning>
+      <head>
+        {/* Android app: tag the document before first paint (see src/lib/client/native.ts). */}
+        <script dangerouslySetInnerHTML={{ __html: NATIVE_BOOT_SCRIPT }} />
+      </head>
       <body className="min-h-full flex flex-col">
         <Providers>{children}</Providers>
       </body>

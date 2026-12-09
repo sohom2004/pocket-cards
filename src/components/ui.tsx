@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, type ReactNode } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useDragControls } from "motion/react";
 import { IconClose } from "./icons";
 
 /* ------------------------- Segmented control ------------------------ */
@@ -62,11 +62,19 @@ export function Spinner({ className = "" }: { className?: string }) {
 
 /**
  * Modal sheet: slides up from the bottom on compact widths, centred dialog on regular widths.
- * Escape and the scrim dismiss it; focus moves in on open and returns on close.
+ * Escape and the scrim dismiss it; focus moves in on open and returns on close. As a bottom
+ * sheet it can also be pulled down by its grabber or title bar to dismiss.
  */
 export function Sheet({ open, onClose, title, children, size = "md", footer }: { open: boolean; onClose: () => void; title: string; children: ReactNode; size?: "sm" | "md" | "lg"; footer?: ReactNode }) {
   const panel = useRef<HTMLDivElement>(null);
   const titleId = useId();
+  const drag = useDragControls();
+  /** Pull-to-dismiss starts from the grabber / title bar only, and only when shown as a bottom sheet. */
+  const startDrag = (e: React.PointerEvent) => {
+    if ((e.target as HTMLElement).closest("button, a, input")) return;
+    if (window.matchMedia("(min-width: 640px)").matches) return;
+    drag.start(e);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -108,7 +116,7 @@ export function Sheet({ open, onClose, title, children, size = "md", footer }: {
     <AnimatePresence>
       {open && (
         <div className="no-print fixed inset-0 z-[120] flex items-end justify-center sm:items-center sm:p-6">
-          <motion.div className="absolute inset-0 bg-black/60" style={{ backdropFilter: "blur(6px)", WebkitBackdropFilter: "blur(6px)" }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose} aria-hidden />
+          <motion.div className="scrim absolute inset-0" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose} aria-hidden />
           <motion.div
             ref={panel}
             role="dialog"
@@ -120,9 +128,19 @@ export function Sheet({ open, onClose, title, children, size = "md", footer }: {
             animate={{ y: 0, opacity: 1, scale: 1 }}
             exit={{ y: 40, opacity: 0, scale: 0.98 }}
             transition={{ type: "spring", stiffness: 380, damping: 36 }}
+            drag="y"
+            dragControls={drag}
+            dragListener={false}
+            dragConstraints={{ top: 0, bottom: 0 }}
+            dragElastic={{ top: 0, bottom: 0.7 }}
+            onDragEnd={(_, info) => {
+              if (info.offset.y > 110 || info.velocity.y > 700) onClose();
+            }}
           >
-            <div className="mx-auto mt-2.5 h-1 w-9 flex-none rounded-full bg-white/20 sm:hidden" aria-hidden />
-            <div className="flex flex-none items-center justify-between gap-4 px-5 pb-2 pt-3 sm:px-6 sm:pt-5">
+            <div className="flex-none pb-0.5 pt-2.5 sm:hidden" style={{ touchAction: "none" }} onPointerDown={startDrag} aria-hidden>
+              <div className="mx-auto h-1 w-9 rounded-full bg-white/20" />
+            </div>
+            <div className="flex flex-none items-center justify-between gap-4 px-5 pb-2 pt-3 max-sm:touch-none sm:px-6 sm:pt-5" onPointerDown={startDrag}>
               <h2 id={titleId} className="text-[19px] font-semibold">{title}</h2>
               <button type="button" className="btn btn-icon btn-sm" onClick={onClose} aria-label="Close">
                 <IconClose size={16} />

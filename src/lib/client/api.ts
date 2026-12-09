@@ -122,6 +122,13 @@ export const api = {
     remove: (cardId: string) => del<null>(`/api/holder/${encodeURIComponent(cardId)}`),
     expand: () => post<PublicUser>("/api/holder/expand"),
   },
+  account: {
+    /** Deletes the account for good. `email` only when not signed in. */
+    delete: (body: { password: string; email?: string }) => post<null>("/api/account/delete", body),
+  },
+  reports: {
+    create: (body: { kind: "card" | "design"; target: string; reason: "spam" | "impersonation" | "offensive" | "illegal" | "other"; details?: string }) => post<null>("/api/reports", body),
+  },
   generate: (body: GenerateRequest) => post<GenerateResponse>("/api/generate", body),
   brand: (website: string) => post<BrandProfile>("/api/brand", { website }),
   uploads: {

@@ -48,6 +48,21 @@ export interface UploadRecord {
 /** Stored without the denormalised `author`; it's resolved on read. */
 export type PublishedDesignRecord = Omit<PublishedDesign, "author">;
 
+/** Someone flagged a shared card or a gallery design as abusive. Reviewed by the operator. */
+export interface ReportRecord {
+  id: string;
+  kind: "card" | "design";
+  /** Card id or design id. */
+  targetId: string;
+  /** What the reporter was looking at, kept so the report still reads after the target is gone. */
+  targetLabel: string;
+  reason: "spam" | "impersonation" | "offensive" | "illegal" | "other";
+  details?: string;
+  /** Signed-in reporter, if any. */
+  reporterId?: string;
+  createdAt: string;
+}
+
 export interface DbShape {
   version: 1;
   users: UserRecord[];
@@ -58,6 +73,7 @@ export interface DbShape {
   holders: Record<string, HolderEntry[]>;
   publishedDesigns: PublishedDesignRecord[];
   uploads: UploadRecord[];
+  reports: ReportRecord[];
 }
 
 const empty = (): DbShape => ({
@@ -69,6 +85,7 @@ const empty = (): DbShape => ({
   holders: {},
   publishedDesigns: [],
   uploads: [],
+  reports: [],
 });
 
 /** Data directory. Override with POCKET_CARDS_DATA_DIR (tests). */

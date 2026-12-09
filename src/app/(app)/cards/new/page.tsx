@@ -271,13 +271,14 @@ export default function NewCardPage() {
         <ol className="mt-5 flex items-center gap-2" aria-label="Progress">
           {STEPS.map((s, i) => (
             <li key={s} className="flex items-center gap-2" aria-current={i === step ? "step" : undefined}>
-              <button type="button" disabled={i > step} onClick={() => setStep(i)} className={`flex min-h-11 items-center gap-2 rounded-full pr-2 text-[13.5px] font-medium ${i === step ? "text-[var(--text-1)]" : "text-[var(--text-3)]"} ${i < step ? "cursor-pointer" : ""}`}>
+              <button type="button" disabled={i > step} onClick={() => setStep(i)} className={`flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full text-[13.5px] font-medium min-[420px]:pr-2 ${i === step ? "text-[var(--text-1)]" : "text-[var(--text-3)]"} ${i < step ? "cursor-pointer" : ""}`}>
                 <span className="grid size-7 place-items-center rounded-full border text-[12px] font-semibold" style={i <= step ? { background: i < step ? "rgba(216,195,160,0.16)" : "var(--color-pearl)", color: i < step ? "var(--color-champagne)" : "#0b0b0d", borderColor: "transparent" } : { borderColor: "rgba(255,255,255,0.16)" }}>
                   {i < step ? <IconCheck size={14} /> : i + 1}
                 </span>
-                {s}
+                {/* narrow phones: only the current step is spelled out */}
+                <span className={i === step ? "" : "max-[419px]:sr-only"}>{s}</span>
               </button>
-              {i < STEPS.length - 1 && <span className="h-px w-5 bg-white/15 sm:w-10" aria-hidden />}
+              {i < STEPS.length - 1 && <span className="h-px w-5 flex-none bg-white/15 sm:w-10" aria-hidden />}
             </li>
           ))}
         </ol>
@@ -422,9 +423,9 @@ export default function NewCardPage() {
                     <textarea className="input" rows={3} maxLength={300} disabled={!custom} placeholder="A card shaped like a microchip with gold pins" value={customPrompt} onChange={(e) => setCustomPrompt(e.target.value)} />
                   </Field>
                 ) : (
-                  <div className="mt-5 flex items-center gap-3 rounded-2xl border border-white/10 bg-black/25 p-3.5">
+                  <div className="mt-5 flex flex-wrap items-center gap-3 rounded-2xl border border-white/10 bg-black/25 p-3.5">
                     <span className="grid size-10 flex-none place-items-center rounded-full bg-white/6 text-[var(--color-champagne)]"><IconLock size={18} /></span>
-                    <p className="text-2 min-w-0 flex-1 text-[13.5px] leading-snug">Custom shapes are part of Premium.</p>
+                    <p className="text-2 min-w-[9rem] flex-1 text-[13.5px] leading-snug">Custom shapes are part of Premium.</p>
                     <Link href="/settings" className="btn btn-sm flex-none !min-h-11">Open Settings</Link>
                   </div>
                 )}
@@ -496,7 +497,7 @@ export default function NewCardPage() {
               Continue<IconArrowRight />
             </button>
           ) : (
-            <button type="button" className="btn btn-primary btn-lg" onClick={() => generate(false)} disabled={!canContinue}><IconSparkle />Generate Designs</button>
+            <button type="button" className="btn btn-primary btn-lg max-[400px]:!px-4" onClick={() => generate(false)} disabled={!canContinue}><IconSparkle />Generate Designs</button>
           )}
         </div>
       )}

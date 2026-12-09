@@ -11,7 +11,7 @@ import { IconCheck, Logo } from "@/components/icons";
 function Shell({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) {
   return (
     <main className="mx-auto grid min-h-dvh w-full max-w-[420px] content-center px-5 py-10">
-      <Link href="/" className="mb-8 inline-flex items-center gap-2.5" aria-label="Pocket Cards home">
+      <Link href="/" className="mb-5 inline-flex min-h-11 items-center gap-2.5 justify-self-start" aria-label="Pocket Cards home">
         <Logo size={30} />
         <span className="text-[17px] font-semibold tracking-tight">Pocket Cards</span>
       </Link>

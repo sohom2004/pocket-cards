@@ -1,11 +1,12 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { HOLDER_SLOT_SIZE, type UserSettings } from "@/lib/types";
 import { api, errorMessage } from "@/lib/client/api";
 import { useSession, useToast } from "@/components/providers";
-import { ConfirmSheet, PageHeader, Spinner, Switch } from "@/components/ui";
-import { IconGem, IconHolder, IconLogout, IconPlus, IconUser } from "@/components/icons";
+import { ConfirmSheet, Field, PageHeader, Sheet, Spinner, Switch } from "@/components/ui";
+import { IconGem, IconHolder, IconLogout, IconPlus, IconTrash, IconUser } from "@/components/icons";
 
 function Section({ icon, title, children, description }: { icon: React.ReactNode; title: string; description?: string; children: React.ReactNode }) {
   return (
@@ -29,6 +30,10 @@ export default function SettingsPage() {
   const [premiumBusy, setPremiumBusy] = useState(false);
   const [expanding, setExpanding] = useState(false);
   const [confirmOut, setConfirmOut] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deletePassword, setDeletePassword] = useState("");
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   useEffect(() => {
     api.settings.get().then(setSettings).catch((e) => toast(errorMessage(e), "danger"));
@@ -71,6 +76,20 @@ export default function SettingsPage() {
     }
   };
 
+  const deleteAccount = async () => {
+    setDeleteError(null);
+    setDeleteBusy(true);
+    try {
+      await api.account.delete({ password: deletePassword });
+      setUser(null);
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a hard reload is intended: nothing of the deleted account may stay in the client
+      window.location.assign("/");
+    } catch (e) {
+      setDeleteError(errorMessage(e));
+      setDeleteBusy(false);
+    }
+  };
+
   if (!user) return null;
   const premium = settings?.premium ?? user.premium;
 
@@ -83,7 +102,7 @@ export default function SettingsPage() {
             {[["Name", user.name], ["Handle", `@${user.handle}`], ["Email", user.email], ["Member since", new Date(user.createdAt).toLocaleDateString(undefined, { month: "long", year: "numeric" })]].map(([k, v], i) => (
               <div key={k} className={`flex min-h-[50px] items-center justify-between gap-4 px-4 py-2 ${i ? "border-t border-white/8" : ""}`}>
                 <dt className="text-2 flex-none text-[14px]">{k}</dt>
-                <dd className="min-w-0 truncate text-right">{v}</dd>
+                <dd className="min-w-0 text-right [overflow-wrap:anywhere]" data-selectable>{v}</dd>
               </div>
             ))}
           </dl>
@@ -109,10 +128,39 @@ export default function SettingsPage() {
           </div>
         </Section>
 
+        <Section icon={<IconTrash />} title="Delete account" description="Removes your profile, cards, images, holder and published designs for good. Your card links stop working.">
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/8 bg-white/[0.03] px-4 py-3.5">
+            <p className="text-3 min-w-0 flex-1 text-[12.5px]">This can&rsquo;t be undone.</p>
+            <button type="button" className="btn btn-danger" onClick={() => { setDeletePassword(""); setDeleteError(null); setDeleting(true); }}>Delete Account</button>
+          </div>
+        </Section>
+
         <div className="flex justify-center pt-2">
           <button type="button" className="btn btn-danger" onClick={() => setConfirmOut(true)}><IconLogout />Sign Out</button>
         </div>
+        <p className="text-3 flex flex-wrap justify-center gap-x-5 text-[13px]">
+          <Link href="/privacy" className="inline-flex min-h-11 items-center hover:text-[var(--text-1)]">Privacy Policy</Link>
+          <Link href="/terms" className="inline-flex min-h-11 items-center hover:text-[var(--text-1)]">Terms of Use</Link>
+        </p>
       </div>
+      <Sheet
+        open={deleting}
+        onClose={() => { if (!deleteBusy) setDeleting(false); }}
+        title="Delete your account?"
+        size="sm"
+        footer={
+          <>
+            <button type="button" className="btn" onClick={() => setDeleting(false)} disabled={deleteBusy}>Cancel</button>
+            <button type="button" className="btn btn-danger" onClick={deleteAccount} disabled={deleteBusy || !deletePassword}>{deleteBusy && <Spinner />}Delete Account</button>
+          </>
+        }
+      >
+        <p className="text-2 text-[15px] leading-relaxed">Everything in your account is deleted straight away: your profile, every card and its link, your images, your holder and notes, and the designs you published. This can&rsquo;t be undone.</p>
+        <Field label="Enter your password to confirm" className="mt-4">
+          <input className="input" type="password" autoComplete="current-password" value={deletePassword} onChange={(e) => setDeletePassword(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && deletePassword && !deleteBusy) deleteAccount(); }} />
+        </Field>
+        {deleteError && <p role="alert" className="mt-3 rounded-xl border px-3.5 py-2.5 text-[13.5px]" style={{ color: "var(--color-oxblood-soft)", background: "rgba(125,58,61,0.2)", borderColor: "rgba(211,161,156,0.22)" }}>{deleteError}</p>}
+      </Sheet>
       <ConfirmSheet open={confirmOut} onClose={() => setConfirmOut(false)} onConfirm={signOut} title="Sign out?" body="Your cards and holder stay safe. Sign back in any time." confirmLabel="Sign Out" />
     </div>
   );

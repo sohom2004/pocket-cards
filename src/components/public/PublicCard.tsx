@@ -7,9 +7,11 @@ import { motion } from "motion/react";
 import type { Card } from "@/lib/types";
 import { withScheme } from "@/lib/client/url";
 import { api, ApiError, errorMessage } from "@/lib/client/api";
+import { haptic } from "@/lib/client/native";
 import { useSession, useToast } from "@/components/providers";
 import { Card3D, CardFit } from "@/components/card/Card3D";
 import { ShareSheet } from "@/components/cards/ShareSheet";
+import { ReportSheet } from "@/components/ReportSheet";
 import { Spinner } from "@/components/ui";
 import { IconCheck, IconContact, IconEdit, IconExternal, IconFlip, IconGlobe, IconHolder, IconLink, IconMail, IconPhone, IconQr, Logo } from "@/components/icons";
 
@@ -35,6 +37,7 @@ export function PublicCard({ card, owner }: { card: Card; owner: { name: string;
   const [inHolder, setInHolder] = useState(false);
   const [adding, setAdding] = useState(false);
   const [share, setShare] = useState(false);
+  const [report, setReport] = useState(false);
   const c = card.spec.content;
   const mine = !!user && user.id === card.ownerId;
   const hasBack = card.spec.back?.enabled !== false;
@@ -51,6 +54,7 @@ export function PublicCard({ card, owner }: { card: Card; owner: { name: string;
     try {
       await api.holder.add({ slug: card.slug });
       setInHolder(true);
+      haptic("success");
       toast(`${c.name}'s card is in your holder`, "success");
     } catch (e) {
       if (e instanceof ApiError && e.code === "holder_full") toast("Your holder is full. Add another holder first.", "danger");
@@ -132,10 +136,14 @@ export function PublicCard({ card, owner }: { card: Card; owner: { name: string;
               ))}
             </ul>
           )}
-          <p className="text-3 mt-5 text-[12.5px]">Shared by @{owner.handle}</p>
+          <p className="text-3 mt-5 flex flex-wrap items-center justify-between gap-x-4 text-[12.5px]">
+            <span>Shared by @{owner.handle}</span>
+            {!mine && <button type="button" className="inline-flex min-h-11 items-center underline underline-offset-2 hover:text-[var(--text-1)]" onClick={() => setReport(true)}>Report this card</button>}
+          </p>
         </motion.section>
       </main>
       <ShareSheet card={card} open={share} onClose={() => setShare(false)} />
+      <ReportSheet open={report} onClose={() => setReport(false)} kind="card" target={card.slug} what="this card" />
     </div>
   );
 }

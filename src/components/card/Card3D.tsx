@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import type { CardSpec } from "@/lib/types";
 import { isDark, luminance, mix } from "@/lib/client/color";
+import { subscribeTilt } from "@/lib/client/native";
+import { frameSample, isLowPower } from "@/components/perf";
 import { CardRenderer } from "./CardRenderer";
 import { cardAspect } from "./shape";
 
@@ -42,9 +44,18 @@ const TILT: Record<string, number> = { tilt: 15, parallax: 13, magnetic: 11, non
 
 /**
  * 3D stage for a card: pointer-following tilt with moving specular light,
- * finish-dependent sheen, optional glow, and a front/back flip.
+ * finish-dependent sheen, optional glow, and a front/back flip. In the Android app the
+ * card follows the phone's own tilt (gyroscope) instead of the idle sway.
  * Everything is driven through CSS variables so React never re-renders on pointer move.
+ *
+ * Cost model: changing --pc-px / --pc-py / --pc-hover repaints the whole card face (the light
+ * is drawn with gradients), while rotating the card is a compositor transform that reuses the
+ * painted face. On the low-power tier (see components/perf) the two are separated: the
+ * rotation is written straight to the stage every frame and the light variables only a few
+ * times a second, so a weak GPU re-rasters the card ~8 times a second instead of 30 to 60.
  */
+const LIGHT_MS = 120;
+const VARS = ["--pc-rx", "--pc-ry", "--pc-px", "--pc-py", "--pc-hover", "--pc-tx", "--pc-ty"] as const;
 export function Card3D({ spec, slug, flipped, onFlippedChange, flipOnClick, glow = true, ambient = true, still = false, className = "", style }: Card3DProps) {
   const root = useRef<HTMLDivElement>(null);
   const [inner, setInner] = useState(false);
@@ -66,11 +77,17 @@ export function Card3D({ spec, slug, flipped, onFlippedChange, flipOnClick, glow
     if (!el || still) return;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
     if (reduce.matches) return;
+    const rot = el.querySelector<HTMLElement>(":scope > .c3d-rot");
+    /** What the card's light was last painted with, and when (low-power tier). */
+    const lit = { px: -1, py: -1, h: -1, rx: 0, ry: 0, at: 0 };
+    let direct = false;
 
     const cur = { rx: 0, ry: 0, px: 50, py: 50, h: 0, tx: 0, ty: 0 };
     const vel = { rx: 0, ry: 0, tx: 0, ty: 0 };
     const target = { rx: 0, ry: 0, px: 50, py: 50, h: 0, tx: 0, ty: 0 };
     let hovering = false;
+    /** Latest reading from the phone's motion sensors (Android app only): where it points, and when it last moved. */
+    const tilt = { on: false, x: 0, y: 0, at: -1e9 };
     let raf = 0;
     let visible = true;
     let last = 0;
@@ -78,7 +95,8 @@ export function Card3D({ spec, slug, flipped, onFlippedChange, flipOnClick, glow
     // Phones: the idle sway runs at ~30 fps. Every frame restyles the whole card, and
     // a slow sway looks the same at half the rate.
     const coarse = window.matchMedia("(hover: none), (pointer: coarse)").matches;
-    const minFrameMs = coarse ? 1000 / 30 : 0;
+    // (a little under two 60 Hz frames, so timer jitter does not push it to every third frame)
+    const minFrameMs = coarse ? 1000 / 30 - 4 : 0;
     const wake = () => { if (!raf) raf = requestAnimationFrame(tick); };
 
     const onMove = (e: PointerEvent) => {
@@ -103,14 +121,45 @@ export function Card3D({ spec, slug, flipped, onFlippedChange, flipOnClick, glow
       target.h = 0;
       wake();
     };
+    // Tilting the phone tilts the card. A finger on the card wins while it is down.
+    // The app only reports changes, so the pose is kept: a phone held still at an angle keeps
+    // the card at that angle.
+    const onTilt = (x: number, y: number) => {
+      tilt.on = true;
+      tilt.x = x;
+      tilt.y = y;
+      tilt.at = performance.now();
+      wake();
+    };
 
     const tick = (now: number) => {
       // Off screen: stop; the IntersectionObserver wakes the loop when it comes back.
       if (!visible) { raf = 0; return; }
       raf = requestAnimationFrame(tick);
-      if (now - last < minFrameMs) return;
+      frameSample(now);
+      // Following a moving phone needs every frame; a still phone and the idle sway do not.
+      const moving = now - tilt.at < 400;
+      if (!moving && now - last < minFrameMs) return;
+      // The motion below is tuned per 60 fps frame. On a slow phone, or at the 30 fps idle
+      // rate, run it once per frame that should have happened, so it takes the same time.
+      const steps = last ? Math.max(1, Math.min(6, Math.round((now - last) / (1000 / 60)))) : 1;
       last = now;
-      if (!hovering && ambient) {
+      if (!hovering && tilt.on) {
+        // The phone's pose, plus a breath of the idle sway so the materials stay alive when it is still.
+        const t = (now - t0) / 1000;
+        const sway = ambient ? 0.12 : 0;
+        const x = Math.max(-1, Math.min(1, tilt.x + Math.sin(t * 0.55) * sway));
+        const y = Math.max(-1, Math.min(1, tilt.y + Math.cos(t * 0.4) * sway * 0.6));
+        target.ry = x * maxTilt;
+        target.rx = -y * maxTilt * 0.8;
+        target.px = (x + 1) * 50;
+        target.py = (y + 1) * 50;
+        target.h = 0.55 + Math.min(0.45, Math.hypot(x, y));
+        if (magnetic) {
+          target.tx = x * 14;
+          target.ty = y * 10;
+        }
+      } else if (!hovering && ambient) {
         const t = (now - t0) / 1000;
         target.ry = Math.sin(t * 0.55) * maxTilt * 0.42;
         target.rx = Math.cos(t * 0.4) * maxTilt * 0.2;
@@ -121,13 +170,38 @@ export function Card3D({ spec, slug, flipped, onFlippedChange, flipOnClick, glow
       // soft spring for rotation / drift, simple easing for light
       const k = magnetic ? 0.055 : 0.085;
       const damp = magnetic ? 0.8 : 0.74;
-      for (const key of ["rx", "ry", "tx", "ty"] as const) {
-        vel[key] = (vel[key] + (target[key] - cur[key]) * k) * damp;
-        cur[key] += vel[key];
+      for (let i = 0; i < steps; i++) {
+        for (const key of ["rx", "ry", "tx", "ty"] as const) {
+          vel[key] = (vel[key] + (target[key] - cur[key]) * k) * damp;
+          cur[key] += vel[key];
+        }
+        cur.px += (target.px - cur.px) * 0.14;
+        cur.py += (target.py - cur.py) * 0.14;
+        cur.h += (target.h - cur.h) * 0.1;
       }
-      cur.px += (target.px - cur.px) * 0.14;
-      cur.py += (target.py - cur.py) * 0.14;
-      cur.h += (target.h - cur.h) * 0.1;
+      // At rest with nothing to animate: stop until the pointer moves again.
+      let stopping = false;
+      if (!hovering && !moving && !ambient) {
+        const settling = (["rx", "ry", "tx", "ty"] as const).some((k) => Math.abs(target[k] - cur[k]) > 0.01 || Math.abs(vel[k]) > 0.01)
+          || Math.abs(target.px - cur.px) > 0.05 || Math.abs(target.py - cur.py) > 0.05 || Math.abs(target.h - cur.h) > 0.002;
+        stopping = !settling;
+      }
+      if (isLowPower() && rot) {
+        // Rotation: compositor only, every frame.
+        direct = true;
+        rot.style.transform = `translate3d(${cur.tx.toFixed(2)}px, ${cur.ty.toFixed(2)}px, 0) rotateX(${cur.rx.toFixed(3)}deg) rotateY(${cur.ry.toFixed(3)}deg)`;
+        // Light: repaints the face, so only when it has visibly moved and not too often.
+        const changed = Math.abs(cur.px - lit.px) > 0.8 || Math.abs(cur.py - lit.py) > 0.8 || Math.abs(cur.h - lit.h) > 0.03 || Math.abs(cur.rx - lit.rx) > 0.5 || Math.abs(cur.ry - lit.ry) > 0.5;
+        if (changed && (stopping || now - lit.at >= LIGHT_MS)) {
+          lit.px = cur.px; lit.py = cur.py; lit.h = cur.h; lit.rx = cur.rx; lit.ry = cur.ry; lit.at = now;
+          writeVars();
+        }
+      } else {
+        writeVars();
+      }
+      if (stopping) { cancelAnimationFrame(raf); raf = 0; }
+    };
+    const writeVars = () => {
       const st = el.style;
       st.setProperty("--pc-rx", cur.rx.toFixed(3));
       st.setProperty("--pc-ry", cur.ry.toFixed(3));
@@ -136,12 +210,6 @@ export function Card3D({ spec, slug, flipped, onFlippedChange, flipOnClick, glow
       st.setProperty("--pc-hover", cur.h.toFixed(3));
       st.setProperty("--pc-tx", `${cur.tx.toFixed(2)}px`);
       st.setProperty("--pc-ty", `${cur.ty.toFixed(2)}px`);
-      // At rest with nothing to animate: stop until the pointer moves again.
-      if (!hovering && !ambient) {
-        const moving = (["rx", "ry", "tx", "ty"] as const).some((k) => Math.abs(target[k] - cur[k]) > 0.01 || Math.abs(vel[k]) > 0.01)
-          || Math.abs(target.px - cur.px) > 0.05 || Math.abs(target.py - cur.py) > 0.05 || Math.abs(target.h - cur.h) > 0.002;
-        if (!moving) { cancelAnimationFrame(raf); raf = 0; }
-      }
     };
 
     const io = new IntersectionObserver(([entry]) => {
@@ -149,6 +217,7 @@ export function Card3D({ spec, slug, flipped, onFlippedChange, flipOnClick, glow
       if (visible) wake();
     });
     io.observe(el);
+    const stopTilt = subscribeTilt(onTilt);
     el.addEventListener("pointermove", onMove);
     el.addEventListener("pointerleave", onLeave);
     el.addEventListener("pointercancel", onLeave);
@@ -156,10 +225,12 @@ export function Card3D({ spec, slug, flipped, onFlippedChange, flipOnClick, glow
     return () => {
       cancelAnimationFrame(raf);
       io.disconnect();
+      stopTilt?.();
       el.removeEventListener("pointermove", onMove);
       el.removeEventListener("pointerleave", onLeave);
       el.removeEventListener("pointercancel", onLeave);
-      for (const v of ["--pc-rx", "--pc-ry", "--pc-px", "--pc-py", "--pc-hover", "--pc-tx", "--pc-ty"]) el.style.removeProperty(v);
+      for (const v of VARS) el.style.removeProperty(v);
+      if (direct) rot?.style.removeProperty("transform");
     };
   }, [maxTilt, magnetic, ambient, still]);
 

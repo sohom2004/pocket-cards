@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Pocket Cards</string>
+    <string name="offline_title">You\'re offline</string>
+    <string name="offline_body">Pocket Cards needs a connection to open your holder. It will reload as soon as you\'re back online.</string>
+    <string name="unreachable_title">Can\'t reach Pocket Cards</string>
+    <string name="unreachable_body">Something went wrong on the way. Check your connection and try again.</string>
+    <string name="try_again">Try Again</string>
+    <string name="update_title">One update needed</string>
+    <string name="update_body">Pocket Cards uses Android System WebView to draw your cards, and the version on this phone is too old. Update it and open Pocket Cards again.</string>
+    <string name="update_action">Update WebView</string>
+    <string name="saved_to_downloads">Saved to Downloads</string>
+    <string name="download_failed">Couldn\'t download that. Try again.</string>
+    <string name="share_via">Share</string>
+    <string name="no_app_for_link">No app on this phone can open that.</string>
+    <string name="print_job">Pocket Card</string>
+</resources>

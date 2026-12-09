@@ -451,3 +451,77 @@ describe("security", () => {
     assert.equal((await client().post("/api/brand", { website: "https://example.com" })).status, 401);
   });
 });
+
+describe("account deletion, reports and app pages", () => {
+  test("deleting an account needs the password and removes everything it owned", async () => {
+    const owner = await newUser("Leaving Owner");
+    const friend = await newUser("Staying Friend");
+    const spec = await sampleSpec(owner.c);
+    const card = (await owner.c.post("/api/cards", { name: "Going away", spec })).json.data;
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    const form = new FormData();
+    form.append("file", new Blob([png], { type: "image/png" }), "logo.png");
+    const upload = (await owner.c.post("/api/uploads", form)).json.data;
+    const design = (await owner.c.post("/api/gallery", { cardId: card.id, name: `Leaving ${uniq()}` })).json.data;
+    created(await friend.c.post("/api/holder", { slug: card.slug }));
+
+    assert.equal((await owner.c.post("/api/account/delete", { password: "not-the-password" })).status, 401);
+    assert.ok((await owner.c.get("/api/me")).json.data, "a wrong password deletes nothing");
+    assert.equal((await owner.c.post("/api/account/delete", {})).status, 400);
+
+    assert.equal((await owner.c.post("/api/account/delete", { password: owner.password })).status, 200);
+    assert.equal((await owner.c.get("/api/me")).json.data, null);
+    assert.equal((await client().post("/api/auth/login", { email: owner.email, password: owner.password })).status, 401);
+    assert.equal((await client().get(`/api/share/${card.slug}`)).status, 404);
+    assert.equal((await fetch(`${BASE}${upload.url}`)).status, 404);
+    assert.equal((await friend.c.get("/api/holder")).json.data.used, 0);
+    assert.ok(!(await friend.c.get("/api/gallery")).json.data.some((d) => d.id === design.id));
+    // The address is free again.
+    assert.equal((await client().post("/api/auth/signup", { name: "Back Again", email: owner.email, password: "another-long-pass" }, { "x-forwarded-for": "198.18.77.1" })).status, 201);
+  });
+
+  test("an account can be deleted without signing in, with its email and password", async () => {
+    const u = await newUser("Web Deleter");
+    const anon = client();
+    assert.equal((await anon.post("/api/account/delete", { password: u.password })).status, 400);
+    assert.equal((await anon.post("/api/account/delete", { email: u.email, password: "wrong-password-1" })).status, 401);
+    assert.equal((await anon.post("/api/account/delete", { email: "nobody@example.com", password: u.password })).status, 401);
+    assert.equal((await anon.post("/api/account/delete", { email: u.email.toUpperCase(), password: u.password })).status, 200);
+    assert.equal((await u.c.get("/api/me")).json.data, null, "its old session no longer works");
+  });
+
+  test("reports: anyone can flag a card or a design; bad input is refused", async () => {
+    const spec = await sampleSpec(alice.c);
+    const card = (await alice.c.post("/api/cards", { name: "Reportable", spec })).json.data;
+    const design = (await alice.c.post("/api/gallery", { cardId: card.id, name: `Reportable ${uniq()}` })).json.data;
+    const ip = { "x-forwarded-for": `198.18.60.${Math.floor(Math.random() * 250)}` };
+    assert.equal((await client().post("/api/reports", { kind: "card", target: card.slug, reason: "spam", details: "Looks like a scam" }, ip)).status, 201);
+    assert.equal((await bob.c.post("/api/reports", { kind: "design", target: design.id, reason: "impersonation" }, ip)).status, 201);
+    assert.equal((await client().post("/api/reports", { kind: "card", target: "no-such-card", reason: "spam" }, ip)).status, 404);
+    assert.equal((await client().post("/api/reports", { kind: "card", target: card.slug, reason: "because" }, ip)).status, 400);
+    assert.equal((await client().post("/api/reports", { kind: "card", target: card.slug, reason: "other", details: "x".repeat(1001) }, ip)).status, 400);
+    if (SERVER_LOG) assert.match(readFileSync(SERVER_LOG, "utf8"), /\[report\] Card "/);
+    let last;
+    for (let i = 0; i < 12; i++) last = await client().post("/api/reports", { kind: "card", target: card.slug, reason: "spam" }, { "x-forwarded-for": "198.18.61.1" });
+    assert.equal(last.status, 429, "reports are rate limited per address");
+  });
+
+  test("privacy, terms and delete-account pages render without signing in", async () => {
+    for (const [path, text] of [["/privacy", "Privacy Policy"], ["/terms", "Terms of Use"], ["/account/delete", "Delete your Pocket Cards account"]]) {
+      const r = await fetch(`${BASE}${path}`);
+      assert.equal(r.status, 200, path);
+      assert.ok((await r.text()).includes(text), `${path} shows its title`);
+    }
+  });
+
+  test("Android link verification file is valid JSON for the app's package", async () => {
+    const r = await fetch(`${BASE}/.well-known/assetlinks.json`);
+    assert.equal(r.status, 200);
+    assert.match(r.headers.get("content-type"), /application\/json/);
+    const body = await r.json();
+    assert.ok(Array.isArray(body) && body.length === 1);
+    assert.equal(body[0].target.package_name, "com.pocketcards.app");
+    assert.deepEqual(body[0].relation, ["delegate_permission/common.handle_all_urls"]);
+    for (const f of body[0].target.sha256_cert_fingerprints) assert.match(f, /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/);
+  });
+});

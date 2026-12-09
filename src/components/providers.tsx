@@ -3,8 +3,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import type { PublicUser } from "@/lib/types";
-import { api } from "@/lib/client/api";
+import { api, ApiError } from "@/lib/client/api";
+import { isNativeApp, reportUnreachable } from "@/lib/client/native";
 import { IconCheck, IconClose } from "./icons";
+import { PERF_BOOT_SCRIPT, watchTouches } from "./perf";
 
 /* ------------------------------ Session ----------------------------- */
 
@@ -56,14 +58,24 @@ export function Providers({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let alive = true;
+    // In the app a request that never answers must not leave placeholders up forever.
+    const signal = isNativeApp() && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(12_000) : undefined;
     api.auth
-      .me()
+      .me(signal)
       .then((u) => alive && setUser(u))
-      .catch(() => alive && setUser(null));
+      .catch((e) => {
+        if (!alive) return;
+        // In the app, a page drawn from cache with no server behind it is not "signed out":
+        // leave the session unknown and let the app show its connection screen.
+        if (e instanceof ApiError && e.code === "network" && reportUnreachable()) return;
+        setUser(null);
+      });
     return () => {
       alive = false;
     };
   }, []);
+
+  useEffect(() => watchTouches(), []);
 
   // If the account changes in another tab (sign in/out/switch), this tab's data is stale:
   // re-check the session when the tab regains focus and reload on a different account.
@@ -99,6 +111,8 @@ export function Providers({ children }: { children: ReactNode }) {
     <MotionConfig reducedMotion="user">
       <SessionContext.Provider value={session}>
         <ToastContext.Provider value={toast}>
+          {/* Weak phones: pick the cheap rendering tier before anything paints (see ./perf). */}
+          <script dangerouslySetInnerHTML={{ __html: PERF_BOOT_SCRIPT }} />
           {children}
           <div className="no-print pointer-events-none fixed inset-x-0 z-[200] flex flex-col items-center gap-2 px-4" style={{ bottom: "calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 20px)" }} role="status" aria-live="polite">
             <AnimatePresence>

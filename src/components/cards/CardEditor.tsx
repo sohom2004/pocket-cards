@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useRef, useState, type ReactNode } from "react";
 import { ANIMATIONS, EFFECTS, FINISHES, FORMATS, LAYOUTS, PALETTES, TYPOGRAPHY, getFont } from "@/lib/catalog";
 import type { Card, CardContent, CardPalette, CardSpec, SocialLink } from "@/lib/types";
 import { api, errorMessage } from "@/lib/client/api";
@@ -33,6 +33,18 @@ const PALETTE_KEYS: Array<{ key: keyof CardPalette; label: string }> = [
   { key: "accent", label: "Accent" },
   { key: "accent2", label: "Second accent" },
 ];
+
+/**
+ * The live preview. Memoised and fed a deferred spec, so a keystroke updates the form field
+ * first and the (much heavier) card right after, instead of both in one blocking render.
+ */
+const Preview = memo(function Preview({ spec, slug, flipped, onFlippedChange }: { spec: CardSpec; slug: string; flipped: boolean; onFlippedChange: (f: boolean) => void }) {
+  return (
+    <CardFit spec={spec} aspect={null} className="h-[min(30dvh,250px)] w-full lg:h-[380px]">
+      <Card3D key={`${spec.format}-${spec.orientation}-${spec.animation}`} spec={spec} slug={slug} flipped={flipped} onFlippedChange={onFlippedChange} flipOnClick ambient={false} />
+    </CardFit>
+  );
+});
 
 function Group({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
   return (
@@ -95,6 +107,7 @@ export function CardEditor({ id }: { id: string }) {
   const [seeded] = useState(() => peekHandedOffCard(id));
   const [card, setCard] = useState<Card | null>(seeded);
   const [spec, setSpec] = useState<CardSpec | null>(seeded?.spec ?? null);
+  const previewSpec = useDeferredValue(spec);
   const [name, setName] = useState(seeded?.name ?? "");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("content");
@@ -243,17 +256,17 @@ export function CardEditor({ id }: { id: string }) {
       <div className="mb-5 flex flex-wrap items-center gap-x-3 gap-y-3">
         <Link href="/cards" className="btn btn-icon btn-ghost" aria-label="Back to My Cards"><IconChevronLeft /></Link>
         <div className="min-w-0 flex-1 basis-[200px]">
-          <input className="w-full truncate rounded-lg bg-transparent px-1 py-1 text-[22px] font-semibold tracking-tight outline-none hover:bg-white/5 focus:bg-white/5 sm:text-[26px]" value={name} aria-label="Card name" maxLength={60} onChange={(e) => { setName(e.target.value); if (e.target.value.trim()) queue({ name: e.target.value.trim() }); }} />
+          <input className="min-h-11 w-full truncate rounded-lg bg-transparent px-1 py-1 text-[22px] font-semibold tracking-tight outline-none hover:bg-white/5 focus:bg-white/5 sm:text-[26px]" value={name} aria-label="Card name" maxLength={60} onChange={(e) => { setName(e.target.value); if (e.target.value.trim()) queue({ name: e.target.value.trim() }); }} />
           <p className="text-3 flex items-center gap-1.5 px-1 text-[12.5px]" aria-live="polite">
             {status === "saving" ? <><Spinner className="!size-3 !border-[1.5px]" />Saving…</> : status === "dirty" ? "Unsaved changes" : status === "error" ? <span style={{ color: "var(--color-oxblood-soft)" }}>Couldn&rsquo;t save. Changes will retry on your next edit.</span> : <><IconCheck size={13} className="text-[var(--color-sage)]" />All changes saved</>}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button type="button" className="btn btn-primary" onClick={() => setSheet("share")}><IconShare />Share</button>
-          <Link href={`/print/${id}`} className="btn"><IconPrint /><span className="hidden sm:inline">Print</span><span className="sr-only sm:hidden">Print</span></Link>
-          <button type="button" className="btn" onClick={() => { window.clearTimeout(timer.current); void flush(); setSheet("publish"); }}><IconGallery /><span className="hidden sm:inline">Publish</span><span className="sr-only sm:hidden">Publish to gallery</span></button>
-          <button type="button" className="btn btn-icon" onClick={togglePrimary} aria-pressed={card.primary} aria-label={card.primary ? "Primary card. Unset primary" : "Set as primary card"} title={card.primary ? "Primary card" : "Set as primary"}>{card.primary ? <IconStarFill className="text-[var(--color-champagne)]" /> : <IconStar />}</button>
-          <button type="button" className="btn btn-icon btn-danger" onClick={() => setSheet("delete")} aria-label="Delete card"><IconTrash /></button>
+        <div className="flex w-full items-center gap-2 sm:w-auto sm:flex-wrap">
+          <button type="button" className="btn btn-primary min-w-0 flex-1 max-[339px]:!px-3 sm:flex-none" onClick={() => setSheet("share")}><IconShare className="max-[339px]:hidden" />Share</button>
+          <Link href={`/print/${id}`} className="btn flex-none max-sm:w-11 max-sm:!px-0"><IconPrint /><span className="hidden sm:inline">Print</span><span className="sr-only sm:hidden">Print</span></Link>
+          <button type="button" className="btn flex-none max-sm:w-11 max-sm:!px-0" onClick={() => { window.clearTimeout(timer.current); void flush(); setSheet("publish"); }}><IconGallery /><span className="hidden sm:inline">Publish</span><span className="sr-only sm:hidden">Publish to gallery</span></button>
+          <button type="button" className="btn btn-icon flex-none" onClick={togglePrimary} aria-pressed={card.primary} aria-label={card.primary ? "Primary card. Unset primary" : "Set as primary card"} title={card.primary ? "Primary card" : "Set as primary"}>{card.primary ? <IconStarFill className="text-[var(--color-champagne)]" /> : <IconStar />}</button>
+          <button type="button" className="btn btn-icon btn-danger flex-none" onClick={() => setSheet("delete")} aria-label="Delete card"><IconTrash /></button>
         </div>
       </div>
 
@@ -261,9 +274,7 @@ export function CardEditor({ id }: { id: string }) {
         {/* live preview */}
         <div className="editor-preview sticky top-2 z-20 -mx-5 px-5 pb-3 pt-1 sm:mx-0 sm:px-0 lg:top-[104px]">
           <div className="mx-auto w-full max-w-[560px] lg:py-10">
-            <CardFit spec={spec} aspect={null} className="h-[min(30dvh,250px)] w-full lg:h-[380px]">
-              <Card3D key={`${spec.format}-${spec.orientation}-${spec.animation}`} spec={spec} slug={card.slug} flipped={flipped} onFlippedChange={setFlipped} flipOnClick ambient={false} />
-            </CardFit>
+            <Preview spec={previewSpec ?? spec} slug={card.slug} flipped={flipped} onFlippedChange={setFlipped} />
           </div>
           <div className="mt-3 flex justify-center lg:mt-0">
             <Segmented label="Card side" value={flipped ? "back" : "front"} onChange={(v) => setFlipped(v === "back")} options={[{ value: "front", label: "Front" }, { value: "back", label: <span className="inline-flex items-center gap-1.5"><IconFlip size={14} />Back</span> }]} />

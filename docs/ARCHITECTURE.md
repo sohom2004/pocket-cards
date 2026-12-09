@@ -84,6 +84,9 @@ getPublishedDesign(id: string): Promise<PublishedDesign | null>
 | POST `/api/gallery` | `{ cardId, name, description?, tags? }` | `PublishedDesign` (content replaced with SAMPLE_CONTENT) |
 | POST `/api/gallery/[id]/use` | — | `Card` (new card for me: design spec + my primary card's content) |
 | DELETE `/api/gallery/[id]` | — | `null` (author only) |
+| POST `/api/account/delete` | `{ password }` signed in, or `{ email, password }` signed out | `null` — deletes the user, their cards, uploads, holder and published designs; 401 `invalid_credentials` |
+| POST `/api/reports` | `{ kind: "card"\|"design", target: slug\|designId, reason, details? }` | `null` (public; stored in `db.reports`, emailed to the support address; 10/hour per address) |
+| GET `/.well-known/assetlinks.json` | — | Digital Asset Links for the Android app (`ANDROID_CERT_SHA256`) |
 
 Capacity = `user.holders * HOLDER_SLOT_SIZE` (10). Users start with 1 holder.
 
@@ -109,6 +112,20 @@ Capacity = `user.holders * HOLDER_SLOT_SIZE` (10). Users start with 1 holder.
    no event handlers, no external hrefs). Fallback includes a few built-in custom shapes
    (microchip, ticket stub, guitar pick, leaf, shield…) matched by keyword.
 
+## Android app
+
+`android/` is a Kotlin app that hosts these pages in a WebView (see `android/README.md`). Pages
+detect it through `src/lib/client/native.ts`: the user agent carries `PocketCardsAndroid/<v>`,
+`<html>` gets `data-native="android"` before first paint, and `window.PocketCardsNative`
+offers share, print, haptics, tilt and "server unreachable". `Card3D` follows the phone's tilt
+through `subscribeTilt()`. Everything is a no-op in a browser.
+
+Weak phones get a cheaper rendering tier, `<html data-perf="low">` (`src/components/perf.ts`,
+"Low-power tier" in `globals.css`): no backdrop blur or blurred glows, looping card effects held
+still, card light redrawn a few times a second. It is set before first paint for touch devices
+with at most 4 cores or 2 GB, or mid-session when the frame rate stays under ~33 fps. Desktop
+browsers never get it. Elements marked `web-only` are hidden inside the app.
+
 ## Pages (UI)
 
 - `/` — landing (signed out) / redirect to `/holder` (signed in)
@@ -118,4 +135,5 @@ Capacity = `user.holders * HOLDER_SLOT_SIZE` (10). Users start with 1 holder.
 - `/c/[slug]` — public single-card view (3D card, glow behind, hover anim, QR, save contact, add to holder)
 - `/print/[id]` — print layout at exact physical size (single + sheet, optional crop marks)
 - `/gallery` — published designs; use / remix
-- `/settings` — profile, premium toggle, AI status (read-only), sign out
+- `/settings` — profile, premium toggle, AI status (read-only), delete account, sign out
+- `/privacy`, `/terms`, `/account/delete` — public; the last deletes an account with its email and password (required by Google Play)

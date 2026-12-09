@@ -9,6 +9,7 @@ import { useSession, useToast } from "@/components/providers";
 import { Card3D, CardFit } from "@/components/card/Card3D";
 import { CardThumb } from "@/components/card/CardThumb";
 import { ConfirmSheet, EmptyState, PageHeader, Sheet, Spinner } from "@/components/ui";
+import { ReportSheet } from "@/components/ReportSheet";
 import { IconCheck, IconGallery, IconGem, IconSearch, IconTrash } from "@/components/icons";
 
 export default function GalleryPage() {
@@ -24,6 +25,7 @@ export default function GalleryPage() {
   const [preview, setPreview] = useState<PublishedDesign | null>(null);
   const [using, setUsing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [reporting, setReporting] = useState<string | null>(null);
 
   useEffect(() => {
     const t = window.setTimeout(() => setQuery(q.trim()), 260);
@@ -101,7 +103,7 @@ export default function GalleryPage() {
       {designs && designs.length > 0 && (
         <ul className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
           {designs.map((d) => (
-            <li key={d.id}>
+            <li key={d.id} className="cv-auto">
               <button type="button" onClick={() => setPreview(d)} className="panel group block w-full cursor-pointer overflow-hidden text-left transition-[border-color] hover:border-white/20" aria-label={`Preview ${d.name} by ${d.author.name}`}>
                 <div className="px-7 pb-2 pt-7 transition-transform duration-500 ease-[var(--ease-spring)] group-hover:-translate-y-1"><CardThumb spec={d.spec} /></div>
                 <div className="flex items-start justify-between gap-3 px-5 pb-5 pt-3">
@@ -143,9 +145,11 @@ export default function GalleryPage() {
             </div>
             {locked && <p className="mt-4 flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-[13.5px]" style={{ color: "var(--color-champagne)", background: "rgba(216,195,160,0.08)", borderColor: "rgba(216,195,160,0.25)" }}><IconGem size={16} />This design uses a custom shape. Turn on Premium in Settings to use it.</p>}
             <p className="text-3 mt-4 text-[12.5px]">The sample name and details are placeholders. Using the design fills in yours.</p>
+            {user?.id !== preview.authorId && <button type="button" className="text-3 mt-1 inline-flex min-h-11 items-center text-[12.5px] underline underline-offset-2 hover:text-[var(--text-1)]" onClick={() => setReporting(preview.id)}>Report this design</button>}
           </div>
         )}
       </Sheet>
+      <ReportSheet open={!!reporting} onClose={() => setReporting(null)} kind="design" target={reporting ?? ""} what="this design" />
       <ConfirmSheet open={confirmDelete} onClose={() => setConfirmDelete(false)} onConfirm={remove} busy={using} title="Unpublish this design?" body="It will leave the gallery. Cards people already made from it are not affected." confirmLabel="Unpublish" />
     </div>
   );

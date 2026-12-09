@@ -51,6 +51,10 @@ export const IconWand = make(<><path d="M5 19L15.500 8.500M14 7l3 3" /><path d="
 export const IconArrowRight = make(<path d="M4.500 12h15M13.500 6l6 6-6 6" />);
 export const IconEye = make(<><path d="M2.500 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12z" /><circle cx="12" cy="12" r="3" /></>);
 export const IconLayers = make(<><path d="M12 3.500l8.500 4.500L12 12.500 3.500 8z" /><path d="M3.500 12L12 16.500 20.500 12M3.500 16L12 20.500 20.500 16" /></>);
+/** A phone with an arrow coming down into it: "get the app". Our own drawing, not a store badge. */
+export const IconPhoneDown = make(<><rect x="6.500" y="2.500" width="11" height="19" rx="2.600" /><path d="M12 7.500v7M9.200 11.800l2.800 2.800 2.800-2.800" /><path d="M10.200 18h3.600" /></>);
+/** A phone leaning over, with motion arcs: the card follows the phone's tilt. */
+export const IconTilt = make(<><rect x="8" y="4.500" width="8" height="15" rx="2" transform="rotate(16 12 12)" /><path d="M4.200 9.500a8.500 8.500 0 0 0-.2 5.500M19.800 9a8.500 8.500 0 0 1 .2 5.500" /></>);
 export const IconMore = make(<><circle cx="5.500" cy="12" r="1.600" /><circle cx="12" cy="12" r="1.600" /><circle cx="18.500" cy="12" r="1.600" /></>, true);
 
 /** Pocket Cards mark: two stacked cards in a pocket. */

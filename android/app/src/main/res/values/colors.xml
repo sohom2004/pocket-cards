@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Same tokens as the web app (src/app/globals.css). -->
+    <color name="canvas">#050506</color>
+    <color name="smoke_400">#94939B</color>
+    <color name="pearl">#F4F1EC</color>
+    <color name="champagne">#D8C3A0</color>
+    <color name="ink">#141416</color>
+    <color name="icon_background">#0B0B0D</color>
+</resources>
