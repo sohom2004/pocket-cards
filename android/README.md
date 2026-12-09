@@ -89,3 +89,14 @@ environment to Play Console's "App signing key certificate" fingerprint (Setup >
   sold, in-app purchases on Android must go through Google Play Billing.
 - New personal developer accounts must run a closed test with at least 12 testers for 14 days
   before production access.
+
+## The APK offered on the website
+
+`public/downloads/pocket-cards.apk` is the release APK re-signed with the same key and all three
+signature schemes (Gradle leaves out the oldest one because the app needs Android 7+), since some
+phone makers' installers are stricter than stock Android:
+
+```
+apksigner sign --ks <keystore> --ks-key-alias <alias> --min-sdk-version 21 \
+  --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true pocket-cards.apk
+```

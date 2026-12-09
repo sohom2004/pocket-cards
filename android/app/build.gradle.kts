@@ -21,9 +21,9 @@ android {
     defaultConfig {
         applicationId = "com.pocketcards.app"
         minSdk = 24
-        targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0"
+        targetSdk = 36
+        versionCode = 2
+        versionName = "1.0.1"
         buildConfigField("String", "BASE_URL", "\"$siteUrl\"")
         manifestPlaceholders["siteHost"] = URI(siteUrl).host
     }
@@ -35,6 +35,10 @@ android {
                 storePassword = keystore.getProperty("storePassword")
                 keyAlias = keystore.getProperty("keyAlias")
                 keyPassword = keystore.getProperty("keyPassword")
+                // All three schemes: some phone makers' installers reject packages without the older ones.
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
