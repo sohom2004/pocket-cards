@@ -55,6 +55,29 @@ const TILT: Record<string, number> = { tilt: 15, parallax: 13, magnetic: 11, non
  * times a second, so a weak GPU re-rasters the card ~8 times a second instead of 30 to 60.
  */
 const LIGHT_MS = 120;
+/**
+ * Phone tilt (Android app). The app reports -1..1 over 20 degrees of tilt either way; the card
+ * reaches its full hover pose at half of that, so an ordinary turn of the wrist is enough,
+ * and leans a little further than under a pointer because the phone turns with it.
+ */
+const TILT_GAIN = 2;
+const TILT_REACH = 1.25;
+/**
+ * One Euro filter for the tilt readings: heavy smoothing while the phone is nearly still (an
+ * accelerometer-only phone is noisy), almost none while it is turning, so the card neither
+ * shivers nor lags.
+ */
+const EURO_MIN_HZ = 1.2;
+const EURO_BETA = 2;
+const euroAlpha = (dt: number, hz: number) => 1 / (1 + 1 / (2 * Math.PI * hz * dt));
+function euro(f: { v: number; d: number; at: number }, v: number, now: number): number {
+  if (f.at < 0) { f.v = v; f.d = 0; f.at = now; return v; }
+  const dt = Math.max(0.004, Math.min(0.25, (now - f.at) / 1000));
+  f.at = now;
+  f.d += ((v - f.v) / dt - f.d) * euroAlpha(dt, 1);
+  f.v += (v - f.v) * euroAlpha(dt, EURO_MIN_HZ + EURO_BETA * Math.abs(f.d));
+  return f.v;
+}
 const VARS = ["--pc-rx", "--pc-ry", "--pc-px", "--pc-py", "--pc-hover", "--pc-tx", "--pc-ty"] as const;
 export function Card3D({ spec, slug, flipped, onFlippedChange, flipOnClick, glow = true, ambient = true, still = false, className = "", style }: Card3DProps) {
   const root = useRef<HTMLDivElement>(null);
@@ -88,6 +111,8 @@ export function Card3D({ spec, slug, flipped, onFlippedChange, flipOnClick, glow
     let hovering = false;
     /** Latest reading from the phone's motion sensors (Android app only): where it points, and when it last moved. */
     const tilt = { on: false, x: 0, y: 0, at: -1e9 };
+    const fx = { v: 0, d: 0, at: -1 };
+    const fy = { v: 0, d: 0, at: -1 };
     let raf = 0;
     let visible = true;
     let last = 0;
@@ -126,9 +151,10 @@ export function Card3D({ spec, slug, flipped, onFlippedChange, flipOnClick, glow
     // the card at that angle.
     const onTilt = (x: number, y: number) => {
       tilt.on = true;
-      tilt.x = x;
-      tilt.y = y;
-      tilt.at = performance.now();
+      const now = performance.now();
+      tilt.x = euro(fx, Math.max(-1, Math.min(1, x * TILT_GAIN)), now);
+      tilt.y = euro(fy, Math.max(-1, Math.min(1, y * TILT_GAIN)), now);
+      tilt.at = now;
       wake();
     };
 
@@ -142,19 +168,24 @@ export function Card3D({ spec, slug, flipped, onFlippedChange, flipOnClick, glow
       if (!moving && now - last < minFrameMs) return;
       // The motion below is tuned per 60 fps frame. On a slow phone, or at the 30 fps idle
       // rate, run it once per frame that should have happened, so it takes the same time.
-      const steps = last ? Math.max(1, Math.min(6, Math.round((now - last) / (1000 / 60)))) : 1;
+      const frames = last ? Math.max(0.25, Math.min(6, (now - last) / (1000 / 60))) : 1;
+      const tilting = !hovering && tilt.on;
+      // Under the phone's tilt the motion advances by the exact time that passed, so uneven
+      // frames and 90/120 Hz screens do not make it stutter or speed up.
+      const steps = tilting ? Math.ceil(frames) : Math.max(1, Math.round(frames));
       last = now;
-      if (!hovering && tilt.on) {
-        // The phone's pose, plus a breath of the idle sway so the materials stay alive when it is still.
+      if (tilting) {
+        // The phone's pose as the pointer: the same pose and full light as a hover, plus a
+        // trace of the idle sway so the materials stay alive when the phone is still.
         const t = (now - t0) / 1000;
-        const sway = ambient ? 0.12 : 0;
+        const sway = ambient ? 0.04 : 0;
         const x = Math.max(-1, Math.min(1, tilt.x + Math.sin(t * 0.55) * sway));
         const y = Math.max(-1, Math.min(1, tilt.y + Math.cos(t * 0.4) * sway * 0.6));
-        target.ry = x * maxTilt;
-        target.rx = -y * maxTilt * 0.8;
+        target.ry = x * maxTilt * TILT_REACH;
+        target.rx = -y * maxTilt * TILT_REACH * 0.8;
         target.px = (x + 1) * 50;
         target.py = (y + 1) * 50;
-        target.h = 0.55 + Math.min(0.45, Math.hypot(x, y));
+        target.h = 1;
         if (magnetic) {
           target.tx = x * 14;
           target.ty = y * 10;
@@ -171,13 +202,16 @@ export function Card3D({ spec, slug, flipped, onFlippedChange, flipOnClick, glow
       const k = magnetic ? 0.055 : 0.085;
       const damp = magnetic ? 0.8 : 0.74;
       for (let i = 0; i < steps; i++) {
+        // f: how much of a 60 fps frame this step covers (always 1 outside tilt).
+        const f = tilting ? Math.min(1, frames - i) : 1;
+        const d = f === 1 ? damp : Math.pow(damp, f);
         for (const key of ["rx", "ry", "tx", "ty"] as const) {
-          vel[key] = (vel[key] + (target[key] - cur[key]) * k) * damp;
-          cur[key] += vel[key];
+          vel[key] = (vel[key] + (target[key] - cur[key]) * k * f) * d;
+          cur[key] += vel[key] * f;
         }
-        cur.px += (target.px - cur.px) * 0.14;
-        cur.py += (target.py - cur.py) * 0.14;
-        cur.h += (target.h - cur.h) * 0.1;
+        cur.px += (target.px - cur.px) * (1 - Math.pow(1 - 0.14, f));
+        cur.py += (target.py - cur.py) * (1 - Math.pow(1 - 0.14, f));
+        cur.h += (target.h - cur.h) * (1 - Math.pow(1 - 0.1, f));
       }
       // At rest with nothing to animate: stop until the pointer moves again.
       let stopping = false;
