@@ -21,6 +21,12 @@ export interface ChatMessage {
 /** Big or "reasoning" models can take a while for 3 designs; override with LLM_TIMEOUT_MS. */
 const TIMEOUT_MS = Math.max(10_000, Number(process.env.LLM_TIMEOUT_MS) || 120_000);
 
+/** Time limit to share between the calls of one generation. `caller` ends it early when nobody waits for the answer any more. */
+export const llmDeadline = (caller?: AbortSignal): AbortSignal => {
+  const limit = AbortSignal.timeout(TIMEOUT_MS);
+  return caller ? AbortSignal.any([caller, limit]) : limit;
+};
+
 export class LlmError extends Error {
   constructor(message: string, readonly status?: number) {
     super(message);
@@ -112,8 +118,8 @@ async function post(cfg: LlmConfig, body: Record<string, unknown>, signal: Abort
 }
 
 /** One chat completion → assistant text. Tries JSON mode first, falls back without it on 400/422. */
-export async function chat(cfg: LlmConfig, messages: ChatMessage[], opts: { json?: boolean; temperature?: number; maxTokens?: number } = {}): Promise<string> {
-  const signal = AbortSignal.timeout(TIMEOUT_MS);
+export async function chat(cfg: LlmConfig, messages: ChatMessage[], opts: { json?: boolean; temperature?: number; maxTokens?: number; signal?: AbortSignal } = {}): Promise<string> {
+  const signal = opts.signal ?? llmDeadline();
   const base: Record<string, unknown> = {
     model: cfg.model,
     messages,

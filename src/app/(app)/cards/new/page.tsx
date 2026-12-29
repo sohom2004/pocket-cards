@@ -88,7 +88,14 @@ export default function NewCardPage() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [result, setResult] = useState<GenerateResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Only the newest run may touch the results: an AI answer can arrive long after a restart.
+  const run = useRef(0);
+  // Starting again stops the older AI request, which would hold up the new one. Leaving the page does
+  // not: the designs are there when the user comes back.
+  const pending = useRef<AbortController | null>(null);
   const [saving, setSaving] = useState<number | null>(null);
+  // Next keeps this page in memory after it is left: coming back must find the buttons working again.
+  useEffect(() => () => setSaving(null), []);
   const assetInput = useRef<HTMLInputElement>(null);
 
   const upload = async (kind: string, file: File): Promise<Upload | null> => {
@@ -192,8 +199,12 @@ export default function NewCardPage() {
   /** more=false starts fresh; more=true keeps the current designs and appends new, different ones. */
   const generate = async (more = false) => {
     const previous = more ? result : null;
-    if (more) setLoadingMore(true);
-    else {
+    const id = ++run.current;
+    const current = () => run.current === id;
+    pending.current?.abort();
+    const { signal } = (pending.current = new AbortController());
+    setLoadingMore(more);
+    if (!more) {
       setGenerating(true);
       setResult(null);
     }
@@ -221,9 +232,25 @@ export default function NewCardPage() {
       seed: Math.floor(Math.random() * 2147483647),
       avoid: previous ? previous.variants.map(fingerprint).slice(-60) : undefined, // server caps the list at 60
     };
+    // The model can take a minute or more. Show the built-in designs at once and let the AI ones
+    // join them below, so nobody waits on an empty page (and nothing moves under the pointer).
+    let instant: GenerateResponse | null = null;
+    const quick = previous ? null : api.generate({ ...body, quick: true }, signal).then((r) => {
+      instant = r;
+      if (!current()) return;
+      setResult(r);
+      setGenerating(false);
+      setLoadingMore(true);
+    }).catch(() => {}); // the full request below reports what went wrong
     try {
-      const next = await api.generate(body);
-      if (previous) {
+      const next = await api.generate(body, signal);
+      await quick;
+      if (!current()) return;
+      if (instant) {
+        const base: GenerateResponse = instant;
+        // Without an AI answer the server repeats the built-in designs: keep only its explanation.
+        setResult(next.source === "llm" ? { ...next, variants: [...base.variants, ...next.variants] } : { ...base, warnings: next.warnings });
+      } else if (previous) {
         const seen = new Set(previous.variants.map(fingerprint));
         const fresh = next.variants.filter((v) => !seen.has(fingerprint(v)));
         if (!fresh.length) toast("No new combinations left for these inputs. Try changing the description or preferences.");
@@ -232,13 +259,22 @@ export default function NewCardPage() {
         setResult(next);
       }
     } catch (e) {
+      await quick;
+      if (!current()) return;
+      if (instant) {
+        const base: GenerateResponse = instant;
+        setResult({ ...base, warnings: ["The AI designs didn't arrive this time. Try More Variations, or start from one of these."] });
+        return;
+      }
       if (!previous) setResult(null);
       const msg = e instanceof ApiError && e.status === 403 ? "Custom designs need Premium. Turn it on in Settings, or switch off Custom Design." : errorMessage(e);
       if (previous) toast(msg, "danger");
       else setError(msg);
     } finally {
-      setGenerating(false);
-      setLoadingMore(false);
+      if (current()) {
+        setGenerating(false);
+        setLoadingMore(false);
+      }
     }
   };
 
@@ -452,7 +488,7 @@ export default function NewCardPage() {
                 <>
                   <div className="-mt-3 mb-8 flex flex-wrap items-center gap-2.5">
                     <p className="text-2 text-[15px]">Pick one to start editing. Everything can be changed afterwards.</p>
-                    <span className={`chip ${result.source === "llm" ? "chip-champagne" : ""}`}>{result.source === "llm" ? "Designed by your AI model" : "Offline generator"}</span>
+                    <span className={`chip ${result.source === "llm" ? "chip-champagne" : ""}`}>{result.source === "llm" ? "Includes AI designs" : loadingMore ? "Instant designs" : "Offline generator"}</span>
                   </div>
                   {result.context?.title && <p className="text-3 -mt-5 mb-7 text-[13px]">Based on “{result.context.title}”{result.context.summary ? ` — ${result.context.summary.slice(0, 140)}` : ""}</p>}
                   <ul className="grid gap-x-6 gap-y-10 md:grid-cols-3">
@@ -466,12 +502,15 @@ export default function NewCardPage() {
                     ))}
                   </ul>
                   {loadingMore && (
-                    <div className="mt-10 grid gap-6 md:grid-cols-3" aria-label="Generating more variations">{[0, 1, 2].map((i) => <div key={i} className="skeleton rounded-[18px]" style={{ aspectRatio: "1.586", animationDelay: `${i * 0.15}s` }} />)}</div>
+                    <>
+                    <p className="text-2 mt-12 flex items-center gap-2.5 text-[15px]"><Spinner />More designs are on the way. You can start with one of these now.</p>
+                    <div className="mt-5 grid gap-6 md:grid-cols-3" aria-label="Generating more variations">{[0, 1, 2].map((i) => <div key={i} className="skeleton rounded-[18px]" style={{ aspectRatio: "1.586", animationDelay: `${i * 0.15}s` }} />)}</div>
+                    </>
                   )}
                   {result.warnings && result.warnings.length > 0 && <p className="text-3 mt-8 text-[12.5px]">{result.warnings.join(" ")}</p>}
                   <div className="mt-10 flex flex-wrap gap-2.5">
                     <button type="button" className="btn" onClick={() => generate(true)} disabled={loadingMore}>{loadingMore ? <Spinner /> : <IconWand />}More Variations</button>
-                    <button type="button" className="btn btn-ghost" onClick={() => generate(false)} disabled={loadingMore}>Start Over</button>
+                    <button type="button" className="btn btn-ghost" onClick={() => generate(false)}>Start Over</button>
                     <button type="button" className="btn btn-ghost" onClick={() => setStep(2)}><IconChevronLeft />Change Inputs</button>
                   </div>
                 </>

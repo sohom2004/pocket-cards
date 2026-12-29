@@ -131,7 +131,7 @@ export function cleanCustomShape(raw: unknown, orientation: Orientation = "lands
   const box = customViewBox(orientation);
   const shape: CustomShape = { path, viewBox: { w: box.w, h: box.h } };
   if (typeof r.artwork === "string" && r.artwork.trim()) {
-    let art = sanitizeSvg(r.artwork, { maxLength: 12000, maxElements: 60 });
+    let art = sanitizeSvg(r.artwork, { maxLength: 12000, maxElements: 60, box: { w: box.w, h: box.h } });
     if (art) art = tameArtwork(art, box);
     if (art && palette) art = artworkToPalette(art, palette);
     if (art) shape.artwork = art;
@@ -450,6 +450,6 @@ export function buildBuiltinShape(
   const { w, h } = customViewBox(orientation);
   const uid = hashId(`${shape.id}${palette.background}${palette.accent}${orientation}`);
   const out = shape.build({ w, h, p: palette, uid });
-  const art = sanitizeSvg(out.artwork, { maxLength: 40000 });
+  const art = sanitizeSvg(out.artwork, { maxLength: 40000, box: { w, h } });
   return { path: out.path, artwork: art ? artworkToPalette(art, palette) : art, description: out.description, viewBox: { w, h } };
 }

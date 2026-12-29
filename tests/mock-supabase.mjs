@@ -5,6 +5,7 @@ import http from "node:http";
 export function startMockSupabase(port) {
   let row = null;
   const objects = new Map();
+  const calls = []; // state-table requests, readable at /__calls (reading clears them)
   const read = (req) => new Promise((resolve) => {
     const chunks = [];
     req.on("data", (d) => chunks.push(d)).on("end", () => resolve(Buffer.concat(chunks)));
@@ -16,7 +17,9 @@ export function startMockSupabase(port) {
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(value));
     };
+    if (url.pathname === "/__calls") return json(200, calls.splice(0));
     if (url.pathname === "/rest/v1/pocket_cards_state") {
+      calls.push(`${req.method} ${url.search}`);
       const filter = url.searchParams.get("version") ?? "";
       if (req.method === "GET") {
         const hit = row && !(filter.startsWith("neq.") && Number(filter.slice(4)) === row.version);
@@ -30,7 +33,7 @@ export function startMockSupabase(port) {
       if (req.method === "PATCH") {
         if (!row || row.version !== Number(filter.replace("eq.", ""))) return json(200, []);
         Object.assign(row, JSON.parse(body));
-        return json(200, [row]);
+        return json(200, [url.searchParams.get("select") === "version" ? { version: row.version } : row]);
       }
     }
     if (url.pathname.startsWith("/storage/v1/object/")) {

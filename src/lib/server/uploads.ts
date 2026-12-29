@@ -4,6 +4,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { looksMalicious, sanitizeSvg, decodeEntities } from "../generator/sanitize";
+import { readBox } from "../generator/svg-numbers";
 import { mutate, nowIso, readDb, uploadsDir } from "./db";
 import { badRequest } from "./http";
 import { newId } from "./ids";
@@ -39,17 +40,23 @@ const ROOT_ATTRS = ["viewBox", "width", "height", "preserveAspectRatio", "fill"]
 /** Rebuild an uploaded SVG document from sanitised parts. Throws 400 on unsafe/empty input. */
 export function sanitizeUploadedSvg(text: string): string {
   if (looksMalicious(text)) throw badRequest("unsafe_svg", "SVG contains scripts, event handlers or external references");
-  const open = text.match(/<svg\b([^>]*)>/i);
-  if (!open) throw badRequest("invalid_image");
+  // Two searches: one pattern for the whole tag reads the rest of the file again at every "<svg".
+  const at = text.search(/<svg\b/i);
+  const start = at === -1 ? 0 : text.indexOf(">", at) + 1;
+  if (!start) throw badRequest("invalid_image");
+  const root = text.slice(at + 4, Math.min(start - 1, at + 10_000));
   const attrs: string[] = [];
   for (const name of ROOT_ATTRS) {
-    const m = open[1].match(new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i"));
+    const m = root.match(new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i"));
     const v = m ? decodeEntities(m[1] ?? m[2] ?? "") : "";
+    // A browser might make something of a box that is not understood here, and the drawing is checked for its box.
+    if (name === "viewBox" && !readBox(v)) continue;
     if (v && /^[\w\s.,%#-]+$/.test(v)) attrs.push(`${name}="${v}"`);
   }
-  const start = (open.index ?? 0) + open[0].length;
+  const given = (name: string) => attrs.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 2, -1) ?? "";
+  const box = readBox(given("viewBox")) ?? readBox(`0 0 ${parseFloat(given("width"))} ${parseFloat(given("height"))}`) ?? undefined;
   const end = text.toLowerCase().lastIndexOf("</svg>");
-  const inner = sanitizeSvg(text.slice(start, end > start ? end : undefined), { maxLength: 3_000_000, maxElements: 20000 });
+  const inner = sanitizeSvg(text.slice(start, end > start ? end : undefined), { maxLength: 3_000_000, maxElements: 20000, box });
   if (!inner) throw badRequest("invalid_image", "SVG has no drawable content after sanitising");
   return `<svg xmlns="http://www.w3.org/2000/svg" ${attrs.join(" ")}>${inner}</svg>`;
 }
@@ -91,8 +98,9 @@ export async function saveImageBuffer(ownerId: string, input: Buffer, name?: str
 
 export async function getUploadMeta(id: string) {
   if (!UPLOAD_ID_RE.test(id)) return null;
-  const db = await readDb();
-  return db.uploads.find((u) => u.id === id) ?? null;
+  const find = (db: Awaited<ReturnType<typeof readDb>>) => db.uploads.find((u) => u.id === id) ?? null;
+  // Two requests can share one website read: the logo may have been saved by the other one after this one read the store.
+  return find(await readDb()) ?? (supabaseConfig() ? find(await readDb({ latest: true })) : null);
 }
 
 export function uploadPath(meta: { id: string; ext: string }): string {

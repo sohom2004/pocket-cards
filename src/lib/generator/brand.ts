@@ -9,6 +9,12 @@
  *
  * Results are cached per URL for 15 minutes so the wizard preview and the
  * following generate call don't fetch the site twice.
+ *
+ * Contents (line):
+ *      37  Rules, variables, colours and fonts
+ *     166  extractBrandTokens
+ *     247  Logo: candidates, colouring, download
+ *     369  analyzeBrand, cache
  */
 import type { BrandProfile } from "../types";
 import { saveImageBuffer, sniffImage } from "../server/uploads";
@@ -20,7 +26,10 @@ import {
   extractContext,
   fetchSitePage,
   normaliseUrl,
+  openTags,
   safeFetchBytes,
+  splitBlocks,
+  type Block,
   type BrandTokens,
   type SiteContext,
 } from "./context";
@@ -35,11 +44,19 @@ interface Rule {
 /** Innermost `selector { decls }` blocks; good enough for design-token extraction (handles @media nesting). */
 function parseRules(css: string): Rule[] {
   const rules: Rule[] = [];
-  for (const m of css.matchAll(/([^{}]{1,400})\{([^{}]*)\}/g)) {
-    const selector = m[1].trim().toLowerCase();
+  let before = 0; // where the text after the previous brace starts
+  let open = -1; // the last "{", as long as no other brace follows it
+  let from = 0; // where its selector starts
+  for (const { 0: brace, index } of css.matchAll(/[{}]/g)) {
+    const [block, start] = [open, from];
+    from = before;
+    before = index + 1;
+    open = brace === "{" ? index : -1;
+    if (brace === "{" || block === -1) continue;
+    const selector = css.slice(Math.max(start, block - 400), block).trim().toLowerCase();
     if (selector.startsWith("@font-face") || selector.startsWith("@")) continue;
     const decls = new Map<string, string>();
-    for (const d of m[2].split(";")) {
+    for (const d of css.slice(block + 1, index).split(";")) {
       const i = d.indexOf(":");
       if (i < 1) continue;
       const prop = d.slice(0, i).trim();
@@ -61,17 +78,24 @@ function collectVars(rules: Rule[]): Map<string, string> {
 
 const rootScore = (sel: string) => (/(^|[\s,]):root\b|(^|[\s,])html\b|(^|[\s,])body\b/.test(sel) ? 2 : 0) - (/dark|\.theme-|prefers/.test(sel) ? 1 : 0);
 
+/** Variables may contain each other; a few lines can stand for gigabytes. No colour or font list is longer than this. */
+const MAX_VALUE = 1000;
+
 function resolveVars(value: string, vars: Map<string, string>, depth = 0): string {
   if (depth > 5 || !value.includes("var(")) return value;
-  const out = value.replace(/var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*(?:\([^()]*\))?[^()]*))?\)/g, (_, name: string, fb?: string) => vars.get(name) ?? fb ?? "");
-  return resolveVars(out, vars, depth + 1);
+  let room = MAX_VALUE;
+  const out = value.replace(/var\(\s*(--[\w-]+)\s*(?:,([^()]*(?:\([^()]*\)[^()]*)?))?\)/g, (_, name: string, fb?: string) => {
+    const v = vars.get(name) ?? fb ?? "";
+    return (room -= v.length) < 0 ? "" : v;
+  });
+  return room < 0 ? out : resolveVars(out, vars, depth + 1);
 }
 
 function colorOf(value: string | undefined, vars: Map<string, string>): string | null {
   if (!value) return null;
   const v = resolveVars(value, vars).trim();
   // "background" shorthand may contain gradients / urls; take the first colour token.
-  const token = v.match(/#[0-9a-f]{3,8}\b|(?:rgba?|hsla?)\([^)]*\)|\b(?:white|black)\b/i)?.[0];
+  const token = v.match(/#[0-9a-f]{3,8}\b|(?:rgba?|hsla?)\([^)]{0,200}\)|\b(?:white|black)\b/i)?.[0];
   if (!token) return null;
   // Translucent colours aren't a reliable page colour.
   const alpha = token.match(/^(?:rgba|hsla)\([^)]*[,/]\s*([\d.]+%?)\s*\)$/i)?.[1];
@@ -86,7 +110,7 @@ function fontOf(value: string | undefined, vars: Map<string, string>): string | 
   if (!value) return undefined;
   for (const part of resolveVars(value, vars).split(",")) {
     let f = part.trim().replace(/^['"]|['"]$/g, "").trim();
-    if (!f || f.startsWith("var(")) continue;
+    if (!f || f.length > 200 || f.startsWith("var(")) continue;
     f = f.replace(/^_+/, "").replace(/_[0-9a-f]{4,}$/i, "").replace(/_/g, " ").replace(/\s+fallback$/i, "").trim();
     if (!f || GENERIC.test(f) || f.length > 40 || /icon|awesome|symbol/i.test(f)) continue;
     return f;
@@ -228,11 +252,13 @@ interface LogoCandidate {
   svg?: string;
 }
 
+const whole = (b: Block) => `${b.open}${b.inner}</${b.tag}>`;
+
 function headerRegion(html: string): string {
-  const header = html.match(/<header\b[\s\S]{0,120000}?<\/header>/i)?.[0];
-  if (header) return header;
-  const nav = html.match(/<nav\b[\s\S]{0,80000}?<\/nav>/i)?.[0];
-  if (nav) return nav;
+  for (const [tag, longest] of [["header", 120000], ["nav", 80000]] as const) {
+    const block = splitBlocks(html, [tag]).blocks.find((b) => b.inner.length <= longest);
+    if (block) return whole(block);
+  }
   const body = html.search(/<body\b/i);
   return html.slice(Math.max(0, body), Math.max(0, body) + 40000);
 }
@@ -257,34 +283,36 @@ export function extractLogoCandidates(html: string, base: URL, site: SiteContext
 
   // 1. Logo inside the page header: an <img>/<svg> that says "logo", or the home link's image.
   const header = headerRegion(html);
-  for (const t of header.match(/<img\b[^>]{0,1000}>/gi) ?? []) {
+  for (const t of openTags(header, "img")) {
     const hay = `${attr(t, "src") ?? ""} ${attr(t, "alt") ?? ""} ${attr(t, "class") ?? ""} ${attr(t, "id") ?? ""}`;
     const src = absolutise(attr(t, "src") ?? attr(t, "data-src"), base);
     if (src && !src.startsWith("data:") && LOGOISH.test(hay)) push({ source: "header", url: src });
   }
-  for (const a of header.matchAll(/<a\b([^>]*)>([\s\S]{0,30000}?)<\/a>/gi)) {
-    const href = attr(`<a ${a[1]}>`, "href");
-    const label = `${attr(`<a ${a[1]}>`, "aria-label") ?? ""} ${attr(`<a ${a[1]}>`, "class") ?? ""}`;
+  for (const { open, inner } of splitBlocks(header, ["a"]).blocks) {
+    if (inner.length > 30000) continue;
+    const href = attr(open, "href");
+    const label = `${attr(open, "aria-label") ?? ""} ${attr(open, "class") ?? ""}`;
     if (!home(href) && !LOGOISH.test(label)) continue;
-    const inner = a[2];
-    const svg = inner.match(/<svg\b[\s\S]*?<\/svg>/i)?.[0];
-    if (svg && svg.length > 200) push({ source: "header", svg });
-    const img = inner.match(/<img\b[^>]{0,1000}>/i)?.[0];
+    const svg = splitBlocks(inner, ["svg"]).blocks[0];
+    if (svg && whole(svg).length > 200) push({ source: "header", svg: whole(svg) });
+    const img = openTags(inner, "img")[0];
     const src = img ? absolutise(attr(img, "src") ?? attr(img, "data-src"), base) : undefined;
     if (src && !src.startsWith("data:")) push({ source: "header", url: src });
     if (out.length >= 3) break;
   }
-  for (const svg of header.match(/<svg\b[^>]{0,1000}>[\s\S]*?<\/svg>/gi) ?? []) {
-    const open = svg.match(/<svg\b[^>]{0,1000}>/i)?.[0] ?? "";
-    const title = svg.match(/<title>([^<]*)<\/title>/i)?.[1] ?? "";
+  for (const block of splitBlocks(header, ["svg"]).blocks) {
+    const { open, inner } = block;
+    const svg = whole(block);
+    const title = inner.match(/<title>([^<]*)<\/title>/i)?.[1] ?? "";
     if (LOGOISH.test(`${attr(open, "class") ?? ""} ${attr(open, "aria-label") ?? ""} ${attr(open, "id") ?? ""} ${title}`) && svg.length > 200) {
       push({ source: "header", svg });
     }
   }
 
   // 2. Structured data: Organization.logo
-  for (const m of html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]{0,1000}>([\s\S]*?)<\/script>/gi)) {
-    const logo = m[1].match(/"logo"\s*:\s*(?:"([^"]+)"|\{[^}]*?"url"\s*:\s*"([^"]+)")/);
+  for (const { open, inner } of splitBlocks(html, ["script"]).blocks) {
+    if (!/type=["']application\/ld\+json["']/i.test(open)) continue;
+    const logo = inner.match(/"logo"\s*:\s*(?:"([^"]{1,2000})"|\{[^}]{0,2000}?"url"\s*:\s*"([^"]{1,2000})")/);
     const url = absolutise(logo?.[1] ?? logo?.[2], base);
     if (url) push({ source: "schema", url });
   }
@@ -299,9 +327,9 @@ export function extractLogoCandidates(html: string, base: URL, site: SiteContext
  * var(--x), or a class). Outside the page that colour is lost, so bake in a solid one.
  */
 function bakeSvgColors(svg: string, color = "#111111"): string {
-  let out = svg.replace(/currentColor/gi, color).replace(/(fill|stroke)\s*=\s*"var\([^"]*\)"/gi, `$1="${color}"`).replace(/(fill|stroke)\s*:\s*var\([^;"]*\)/gi, `$1:${color}`);
-  const open = out.match(/<svg\b[^>]{0,1000}>/i)?.[0] ?? "";
-  const shapes = out.slice(open.length).match(/<(path|rect|circle|ellipse|polygon|polyline|text|g|use)\b[^>]{0,1000}>/gi) ?? [];
+  let out = svg.replace(/currentColor/gi, color).replace(/(fill|stroke)\s*=\s*"var\([^"]*\)"/gi, `$1="${color}"`).replace(/(fill|stroke)\s*:\s*var\([^;"]{0,300}\)/gi, `$1:${color}`);
+  const open = openTags(out, "svg")[0] ?? "";
+  const shapes = openTags(out.slice(open.length), "(?:path|rect|circle|ellipse|polygon|polyline|text|g|use)");
   const shapeHasFill = shapes.some((t) => /\sfill\s*=\s*"(?!none)/i.test(t) || /fill\s*:/i.test(t));
   // Root says fill="none" (or nothing) and no shape sets its own fill → the colour came from page CSS.
   if (!shapeHasFill) {
@@ -312,7 +340,7 @@ function bakeSvgColors(svg: string, color = "#111111"): string {
 }
 
 /** Download candidates in order and store the first real image as a local upload. */
-async function resolveLogo(candidates: LogoCandidate[], ownerId: string, textColor?: string): Promise<{ url: string; source: LogoCandidate["source"] } | null> {
+async function resolveLogo(candidates: LogoCandidate[], textColor?: string): Promise<{ url: string; source: LogoCandidate["source"] } | null> {
   for (const c of candidates) {
     try {
       let data: Buffer;
@@ -329,7 +357,7 @@ async function resolveLogo(candidates: LogoCandidate[], ownerId: string, textCol
       const kind = sniffImage(data);
       if (!kind) continue;
       if (kind.ext === "svg" && !c.svg) data = Buffer.from(bakeSvgColors(data.toString("utf8"), textColor), "utf8");
-      const saved = await saveImageBuffer(ownerId, data, "site-logo");
+      const saved = await saveImageBuffer("system", data, "site-logo");
       return { url: saved.url, source: c.source };
     } catch {
       /* try the next candidate */
@@ -345,8 +373,11 @@ const g = globalThis as unknown as { __pcBrandCache?: Map<string, CacheEntry> };
 const cache = (g.__pcBrandCache ??= new Map());
 const TTL = 15 * 60 * 1000;
 
-/** Read a website and build its brand profile (logo downloaded and stored locally). Throws on fetch errors. */
-export async function analyzeBrand(website: string, ownerId = "system"): Promise<{ site: SiteContext; profile: BrandProfile }> {
+/**
+ * Read a website and build its brand profile (logo downloaded and stored locally). Throws on fetch errors.
+ * One read serves everyone, so the logo belongs to nobody: it must outlive the account that asked first.
+ */
+export async function analyzeBrand(website: string): Promise<{ site: SiteContext; profile: BrandProfile }> {
   const key = normaliseUrl(website)?.toString();
   if (!key) throw new Error("Invalid website URL");
   const hit = cache.get(key);
@@ -362,7 +393,7 @@ export async function analyzeBrand(website: string, ownerId = "system"): Promise
     site.fonts = [...new Set([tokens.headingFont, tokens.bodyFont, ...site.fonts].filter((f): f is string => !!f))].slice(0, 4);
   }
   const darkSite = site.scheme === "dark" || (!!tokens.background && hexToHsl(tokens.background).l < 0.35);
-  const logo = await resolveLogo(extractLogoCandidates(html, url, site), ownerId, tokens.text ?? (darkSite ? "#f5f5f5" : "#111111"));
+  const logo = await resolveLogo(extractLogoCandidates(html, url, site), tokens.text ?? (darkSite ? "#f5f5f5" : "#111111"));
 
   const profile: BrandProfile = {
     website: url.toString(),

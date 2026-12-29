@@ -5,6 +5,7 @@ import { isDark, mix, readableOn, rgba } from "@/lib/client/color";
 import { EffectLayers } from "./effects";
 import { cardGeometry, seeded, type CardGeometry } from "./shape";
 import { customShapeBox } from "@/lib/custom-shape";
+import { scopeIds } from "@/lib/scope-ids";
 
 export interface CardRendererProps {
   spec: CardSpec;
@@ -171,7 +172,7 @@ export function CardRenderer({ spec, slug, interactive = false, side = "front", 
         {anim === "breathe" && <div className="pc-layer pc-breathe" />}
 
         {spec.customShape?.artwork && side === "front" && (
-          <svg className="pc-layer pc-art" style={{ inset: mm(bleed), maskImage: artMask(layout, geo.portrait), WebkitMaskImage: artMask(layout, geo.portrait), maskSize: "100% 100%", WebkitMaskSize: "100% 100%" } as CSSProperties} viewBox={`0 0 ${customShapeBox(spec.customShape).w} ${customShapeBox(spec.customShape).h}`} preserveAspectRatio="none" aria-hidden dangerouslySetInnerHTML={{ __html: spec.customShape.artwork }} />
+          <svg className="pc-layer pc-art" style={{ inset: mm(bleed), maskImage: artMask(layout, geo.portrait), WebkitMaskImage: artMask(layout, geo.portrait), maskSize: "100% 100%", WebkitMaskSize: "100% 100%" } as CSSProperties} viewBox={`0 0 ${customShapeBox(spec.customShape).w} ${customShapeBox(spec.customShape).h}`} preserveAspectRatio="none" aria-hidden dangerouslySetInnerHTML={{ __html: scopeIds(spec.customShape.artwork, `${uid}-art-`) }} />
         )}
 
         {spec.finish === "matte" && <div className="pc-layer pc-matte" style={{ background: dark ? "rgba(255,255,255,0.04)" : "rgba(0,0,0,0.03)" }} />}

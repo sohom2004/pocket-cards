@@ -65,10 +65,10 @@ export function parseColor(input: unknown): string | null {
   m = s.match(/^hsla?\(\s*([\d.]+)(?:deg)?[\s,]+([\d.]+)%[\s,]+([\d.]+)%/);
   if (m) return hslToHex({ h: parseFloat(m[1]), s: parseFloat(m[2]) / 100, l: parseFloat(m[3]) / 100 });
   const name = s.replace(/[\s_-]+/g, "");
-  if (NAMED[name]) return NAMED[name];
+  if (Object.hasOwn(NAMED, name)) return NAMED[name];
   // "deep navy", "warm gold" → last known word
   const words = s.split(/[\s_-]+/).reverse();
-  for (const w of words) if (NAMED[w]) return NAMED[w];
+  for (const w of words) if (Object.hasOwn(NAMED, w)) return NAMED[w];
   return null;
 }
 

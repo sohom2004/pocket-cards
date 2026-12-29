@@ -88,7 +88,8 @@ export async function ensureState(cfg: SupabaseConfig, doc: unknown): Promise<vo
 
 /** Write only if nobody else wrote since `version` was read. Returns false on conflict. */
 export async function writeState(cfg: SupabaseConfig, doc: unknown, version: number): Promise<boolean> {
-  const res = await call(cfg, `/rest/v1/${TABLE}?id=eq.${ROW}&version=eq.${version}`, {
+  // select=version: the reply only has to say whether a row matched, not send the document back.
+  const res = await call(cfg, `/rest/v1/${TABLE}?id=eq.${ROW}&version=eq.${version}&select=version`, {
     method: "PATCH",
     headers: { "content-type": "application/json", prefer: "return=representation", accept: "application/json" },
     body: JSON.stringify({ doc, version: version + 1, updated_at: new Date().toISOString() }),

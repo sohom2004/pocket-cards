@@ -1,7 +1,23 @@
 // API integration tests. Run with `npm test` (see tests/run.mjs), which starts a throwaway server.
+// Contents (line):
+//     85  auth
+//    152  forgot / reset password
+//    224  cards
+//    292  sharing, holder and gallery
+//    342  uploads
+//    492  settings
+//    503  pages
+//    521  security
+//    596  reading a website
+//    692  account deletion, reports and app pages
 import { test, describe, before } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import http from "node:http";
+import { registerHooks, syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import ts from "typescript";
 
 const BASE = process.env.BASE_URL ?? "http://localhost:3100";
 const SERVER_LOG = process.env.SERVER_LOG;
@@ -210,6 +226,25 @@ describe("cards", () => {
     assert.equal((await client().post("/api/generate", { description: "x" })).status, 401);
   });
 
+  test("a quick generate answers with built-in designs and no warnings", async () => {
+    const r = await alice.c.post("/api/generate", { description: "minimal architecture studio", quick: true });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.data.source, "fallback");
+    assert.equal(r.json.data.variants.length, 3);
+    assert.equal(r.json.data.warnings, undefined);
+  });
+
+  test("quick generates have their own hourly limit and leave the normal ones alone", async () => {
+    const { c } = await newUser("Quick User");
+    const from = { "x-forwarded-for": `198.19.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 255)}` };
+    const generate = (quick) => c.post("/api/generate", { description: "bakery", variants: 1, quick }, from);
+    for (let i = 0; i < 40; i++) assert.equal((await generate(true)).status, 200, `quick generate ${i + 1}`);
+    const r = await generate(true);
+    assert.equal(r.status, 429);
+    assert.equal(r.json.error, "rate_limited");
+    assert.equal((await generate(false)).status, 200);
+  });
+
   test("generate works offline and custom mode needs premium", async () => {
     const spec = await sampleSpec(alice.c);
     assert.ok(spec.palette && spec.content);
@@ -341,6 +376,112 @@ describe("uploads", () => {
     }
   });
 
+  const svg = (body) => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 99 99" width="99">${body}</svg>`);
+  /** Each group shows the one before it ten times. `ref` turns a name into the attribute that points at it. */
+  const nested = (levels, tag, el, ref) => `<defs><${tag} id="a0"><rect width="9" height="9"/></${tag}>${Array.from({ length: levels }, (_, i) => `<${tag} id="a${i + 1}">${`<${el} width="9" height="9" ${ref(`#a${i}`)}/>`.repeat(10)}</${tag}>`).join("")}</defs><${el} width="9" height="9" ${ref(`#a${levels}`)}/>`;
+
+  test("a drawing that repeats itself without end is refused, one that repeats a part is kept as it is", async () => {
+    const put = (body) => alice.c.post("/api/uploads", form(svg(body), "a.svg", "image/svg+xml"));
+    for (const [tag, el, ref] of [
+      ["g", "use", (n) => `href="${n}"`], ["g", "use", (n) => `XLink:href='${n}'`], ["g", "use", (n) => `href="&#35;${n.slice(1)}"`],
+      ["mask", "rect", (n) => `mask="url(${n})"`], ["mask", "rect", (n) => `mask="url(${" ".repeat(12)}${n})"`], ["mask", "rect", (n) => `style="mask:url( '${n}' )"`],
+      ["clipPath", "rect", (n) => `clip-path="url(${n})"`], ["pattern", "rect", (n) => `fill="url(${n})"`],
+    ]) assert.equal((await put(nested(7, tag, el, ref))).status, 400, `${tag} ${ref("#a")}`);
+    const parts = `<defs><linearGradient id="g"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#a33"/></linearGradient><mask id="m"><rect width="9" height="9" fill="#fff"/></mask></defs>`;
+    for (const body of [nested(1, "g", "use", (n) => `href="${n}"`), `${parts}<g mask="url( #m )">${'<path d="M0 0h9" fill="url(#g)"/>'.repeat(6000)}</g>`]) {
+      const r = await put(body);
+      created(r);
+      assert.equal(await (await fetch(BASE + r.json.data.url)).text(), svg(body.replace("url( #m )", "url(#m)")).toString()); // references get one spelling
+    }
+  });
+
+  test("a drawing is weighed by what it really draws, not by its number of elements", async () => {
+    const copies = (el, n) => `<defs><g id="t">${el}</g></defs>${'<use href="#t"/>'.repeat(n)}`;
+    const line = (dash, more = "") => `<path d="M0 9h99" fill="none" stroke="#a33" stroke-dasharray="${dash}" ${more}/>`;
+    const heavy = {
+      "a long text, often": copies(`<text font-size="3" y="9">${"abc ".repeat(5000)}</text>`, 400),
+      "a long path, often": copies(`<path d="M0 0${"L9 9L1 5".repeat(450)}"/>`, 400),
+      "tiny dashes": line("0 .00001", 'stroke-linecap="round"'), "tiny dashes in a style": `<rect width="60" height="40" style="stroke:#a33;stroke-dasharray:.00001"/>`,
+      "tiny dashes from the group": `<g stroke="#a33" stroke-dasharray=".00001"><circle r="20"/></g>`, "dashes along a stated length": line("1", 'pathLength="1e7"'),
+      "layers in layers": copies(`${'<g opacity=".9">'.repeat(100)}<rect width="9" height="9"/>${"</g>".repeat(100)}`, 50),
+      "many gradients": `<defs><linearGradient id="g"><stop stop-color="#a33"/></linearGradient><g id="t">${'<rect width="100%" height="100%" fill="url(#g)"/>'.repeat(20)}</g></defs>${'<use href="#t"/>'.repeat(400)}`,
+      "dashes through <use>": `<defs><g id="t"><circle r="40"/></g></defs><use href="#t" stroke="#a33" stroke-dasharray=".00001"/>`,
+      "a mask in a dashed group": `<g stroke="#a33" stroke-dasharray=".002"><mask id="m"><circle r="40"/></mask></g>${'<rect width="9" height="9" mask="url(#m)"/>'.repeat(500)}`,
+      "dashes that an invalid value does not replace": `<g stroke="#a33" stroke-dasharray=".00001"><circle r="40" stroke-dasharray="4 -1"/></g>`,
+      "a shape enlarged a million times": `<g transform="scale(1000)"><g transform="matrix(1000 0 0 1000 0 0)"><circle r="9" stroke="#a33" stroke-dasharray="1"/></g></g>`,
+      "a tiny box shown large": `<symbol id="s" viewBox="0 0 .0001 .0001"><circle r="9"/></symbol><use href="#s"/>`,
+      "a pattern for a whole group": `<defs><pattern id="p" width="9" height="9">${'<circle r="4"/>'.repeat(100)}</pattern></defs><g fill="url(#p)">${'<rect width="9" height="9"/>'.repeat(300)}</g>`,
+      "dashes that keep their size when enlarged": `<g transform="scale(1000)"><g transform="matrix(1000 0 0 1000 0 0)"><circle r="9" stroke="#a33" stroke-dasharray="1" vector-effect="non-scaling-stroke"/></g></g>`,
+    };
+    const fine = [
+      `${Array.from({ length: 8 }, (_, i) => `<path d="M0 ${i}C200 ${i} 400 300 889 ${i * 9}" fill="none" stroke="#a33"/>`).join("")}${line("4 4")}`, `<rect width="849" height="468" fill="none" stroke="#a33" vector-effect="non-scaling-stroke"/>`,
+      `<text font-size="3" y="9">${"abc ".repeat(2000)}</text>`, copies(`<path d="M0 0${"L9 9L1 5".repeat(450)}"/>`, 5), line("4 2"), line("none"),
+      `<path pathLength="1" d="M0 9h99" stroke-dasharray="0.0001 1"/>`, `<g opacity=".5"><rect width="9" height="9"/></g>`,
+    ];
+    // A wave of 40 curves, and a line of ten T curves that swings back and forth.
+    fine.push(`<path d="M0 300${Array.from({ length: 40 }, (_, i) => `C${i * 26} 200 ${i * 26 + 13} 400 ${i * 26 + 26} 300`).join("")}" fill="none" stroke="#a33" stroke-dasharray="2 6"/>`);
+    fine.push(`<path d="M0 300Q50 200 100 300${Array.from({ length: 9 }, (_, i) => `T${i * 100 + 200} 300`).join("")}" fill="none" stroke="#a33" stroke-dasharray="4 4"/>`);
+    // Written the way it was counted: what a browser would ignore is gone, so both see the dashes of the group.
+    const around = (circle) => `<g stroke-dasharray=".00001"><circle r="40" ${circle}/></g>`;
+    const finest = 0.0099, circle = `<g stroke-dasharray="${finest}"><circle r="40"/></g>`;
+    const rewritten = [
+      ...['stroke-dasharray=""', 'stroke-dasharray="4 -1"', 'stroke-dasharray="1e9foo"', 'stroke-dasharray="900 9e"', 'stroke-dasharray="none!important"', 'stroke-dasharray="none" style="stroke-dasharray:unset"', 'vector-effect="non-scaling-stroke"'].map((odd) => [around(odd), circle]),
+      [around('stroke-dasharray="9" style="stroke-dasharray:none"'), `<g stroke-dasharray="${finest}"><circle r="40" stroke-dasharray="none"/></g>`],
+      ['<path d="M0 0h9" stroke-dasharray="calc(12.56) 25.12px"/>', '<path d="M0 0h9" stroke-dasharray="12.56 25.12"/>'],
+      ['<path d="M0 0h9" stroke-dasharray="calc(1px / 1e7)"/>', '<path d="M0 0h9"/>'],
+      ['<text font-size="50" stroke-dasharray=".001">abc</text>', '<text font-size="50" stroke-dasharray="none">abc</text>'],
+      // Not a size, and a space that is none for a browser.
+      ['<symbol id="s" viewBox="0 0 Infinity Infinity"><path d="M0 0h9"/></symbol>', '<symbol id="s"><path d="M0 0h9"/></symbol>'], ['<symbol id="s" viewBox="0 0 1e400 1e400"><path d="M0 0h9"/></symbol>', '<symbol id="s"><path d="M0 0h9"/></symbol>'],
+      ['<g transform="scale(0.001\u00a0)"><path d="M0 0h9"/></g>', '<g><path d="M0 0h9"/></g>'],
+      ['<rect width="100%" height="50%" x="1e9foo"/>', '<rect width="99" height="49.5"/>'], ['<g transform="scale(9foo)"><path d="M0 0h9l5"/></g>', '<g><path d="M0 0h9"/></g>'],
+    ];
+    const { c } = await newUser("Draws A Lot");
+    const put = (body) => c.post("/api/uploads", form(svg(body), "a.svg", "image/svg+xml"));
+    for (const [what, art] of Object.entries(heavy)) assert.equal((await c.post("/api/uploads", form(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg">${art}</svg>`), "a.svg", "image/svg+xml"))).status, 400, what);
+    const huge = await c.post("/api/uploads", form(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1e9 1e9"><rect width="100%" height="100%" stroke-dasharray="1"/></svg>'), "a.svg", "image/svg+xml"));
+    created(huge);
+    assert.match(await (await fetch(BASE + huge.json.data.url)).text(), /<rect width="1000000000" height="1000000000" stroke-dasharray="100000"\/>/);
+    const odd = await c.post("/api/uploads", form(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1.5.001" width="99"><circle r="9"/></svg>'), "a.svg", "image/svg+xml"));
+    created(odd);
+    assert.doesNotMatch(await (await fetch(BASE + odd.json.data.url)).text(), /viewBox/);
+    for (const [art, kept] of [...fine.map((art) => [art, art.replace(/\s+\/>/g, "/>")]), ...rewritten]) {
+      const r = await put(art);
+      created(r);
+      assert.equal(await (await fetch(BASE + r.json.data.url)).text(), svg(kept).toString());
+    }
+  });
+
+  test("cards on one page do not reach each other's parts", async () => {
+    const { c } = await newUser("Two Cards");
+    created(await c.patch("/api/settings", { premium: true }));
+    const spec = (await c.post("/api/generate", { description: "bakery", variants: 1, quick: true })).json.data.variants[0].spec;
+    const save = (artwork) => c.post("/api/cards", { name: "Custom", spec: { ...spec, format: "custom", customShape: { path: "M0 0H889V508H0Z", viewBox: { w: 889, h: 508 }, artwork } } });
+    const r = await save('<g id="mine"><circle r="9"/></g><use href="#mine"/><use href="#theirs"/><rect width="9" height="9" fill="url( #theirs )" mask="url(#mine)"/>');
+    created(r);
+    const kept = r.json.data.spec.customShape.artwork;
+    assert.equal(kept, '<g id="mine"><circle r="9"/></g><use href="#mine"/><use/><rect width="9" height="9" fill="none" mask="url(#mine)"/>');
+    const html = await (await fetch(`${BASE}/c/${r.json.data.slug}`)).text();
+    const [, id] = html.match(/<g id="([\w-]+-mine)">/) ?? [];
+    assert.ok(id, "a name of its own on the page");
+    assert.ok(html.includes(`<use href="#${id}"`) && html.includes(`mask="url(#${id})"`));
+    for (const viewBox of [{ w: 0.01, h: 0.01 }, { w: 1e9, h: 1e9 }]) assert.equal((await c.post("/api/cards", { name: "Custom", spec: { ...spec, format: "custom", customShape: { path: "M0 0H889V508H0Z", viewBox, artwork: "" } } })).status, 400);
+  });
+
+  test("a file of openings that never close is answered at once", async () => {
+    for (const body of ["<svg ".repeat(40_000), `<svg>${"<g a=".repeat(38_000)}</svg>`, `<svg>${"<!doctype".repeat(20_000)}`]) {
+      const t = performance.now();
+      assert.equal((await alice.c.post("/api/uploads", form(Buffer.from(body), "a.svg", "image/svg+xml"))).status, 400);
+      const ms = performance.now() - t;
+      assert.ok(ms < 1500, `${body.slice(0, 12)} ${ms | 0} ms`);
+    }
+  });
+
+  test("an address that is never closed does not reach the stored drawing", async () => {
+    const r = await alice.c.post("/api/uploads", form(svg(`<rect width="9" height="9" mask="url(https://x.example/a.svg#m"/><path d="M0 0h9" style="mask:image-set('https://x.example/a.png' 1x)"/>`), "a.svg", "image/svg+xml"));
+    created(r);
+    assert.doesNotMatch(await (await fetch(BASE + r.json.data.url)).text(), /x\.example/);
+  });
+
   test("files over 4 MB are rejected", async () => {
     const big = Buffer.concat([PNG, Buffer.alloc(4 * 1024 * 1024 + 10)]);
     const r = await alice.c.post("/api/uploads", form(big, "big.png", "image/png"));
@@ -449,6 +590,102 @@ describe("security", () => {
 
   test("website analyser needs sign-in", async () => {
     assert.equal((await client().post("/api/brand", { website: "https://example.com" })).status, 401);
+  });
+});
+
+describe("reading a website", () => {
+  // Read straight from the source: the server refuses to fetch the local pages a test could offer.
+  const SRC = new URL("../src/", import.meta.url).href;
+  const NEXT_STUB = `data:text/javascript,${["cookies", "headers", "connection", "unstable_rethrow"].map((n) => `export const ${n}=()=>{throw new Error("next/* is not available here")}`).join(";")}`;
+  registerHooks({
+    resolve: (name, context, next) => {
+      if (!context.parentURL?.startsWith(SRC)) return next(name, context);
+      // Request helpers have no meaning outside a server; reading a page never calls them.
+      if (name.startsWith("next/")) return { url: NEXT_STUB, format: "module", shortCircuit: true };
+      return next(name.startsWith(".") && existsSync(new URL(`${name}.ts`, context.parentURL)) ? `${name}.ts` : name, context);
+    },
+    load: (url, context, next) => url.startsWith(SRC) && url.endsWith(".ts")
+      ? { format: "module", shortCircuit: true, source: ts.transpileModule(readFileSync(new URL(url), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText }
+      : next(url, context),
+  });
+
+  test("light or dark is told from the backgrounds, at once on any stylesheet", async () => {
+    const { extractScheme } = await import(`${SRC}lib/generator/context.ts`);
+    assert.equal(extractScheme("", "body{background:#101010} a{--page-bg: rgba(0, 0, 0, .9);color:#fff}"), "dark");
+    assert.equal(extractScheme("<style>:root{--background-soft:white}</style><p style='background-color:#fafafa'>"), "light");
+    assert.equal(extractScheme("", "a{color:#000;--ink:#000}"), undefined);
+    for (const css of [` --${"bg".repeat(100_000)}`, " background:rgb(".repeat(40_000)]) {
+      const t = performance.now();
+      extractScheme("", css);
+      const ms = performance.now() - t;
+      assert.ok(ms < 1000, `${css.slice(0, 12)} ${ms | 0} ms`);
+    }
+  });
+
+  test("colours written with a variable inside are read", async () => {
+    const { extractColors, extractScheme } = await import(`${SRC}lib/generator/context.ts`);
+    const css = "body{background-color:rgb(10 10 10/var(--tw-bg-opacity))} a{color:rgb(0 169 224/var(--tw-text-opacity))}";
+    assert.equal(extractScheme("", css), "dark");
+    assert.deepEqual(extractColors("", 6, css), ["#00a9e0"]);
+  });
+
+  test("a page or stylesheet full of beginnings without an end is read at once", async () => {
+    const { extractContext } = await import(`${SRC}lib/generator/context.ts`);
+    const { extractBrandTokens, extractLogoCandidates } = await import(`${SRC}lib/generator/brand.ts`);
+    const url = new URL("https://a.test/");
+    const read = (html, css) => {
+      const site = extractContext(html, url, css);
+      return [extractBrandTokens(html, css, site), extractLogoCandidates(html, url, site)];
+    };
+    read("<p>warm", "a{color:red}");
+    const page = ["a", "a.", "1", "<", "<!--", "<title>", "<style>", "<script>", "<script type=", "<svg>", "<noscript>", "<header>", "<nav>", "<a ", "<meta ", "<link ", "<img ", "<br "];
+    const sheet = ["@font-face{", "hsl(", "background:rgb(", "button{background:rgba("];
+    const bomb = `:root{${Array.from({ length: 7 }, (_, i) => `--v${i}:${`var(--v${i + 1}) `.repeat(20)};`).join("")}--v7:#abcdef;background:var(--v0)}`;
+    for (const [what, html, css] of [...page.map((u) => [u, u.repeat(250_000 / u.length), ""]), ...sheet.map((u) => [u, "", u.repeat(500_000 / u.length)]), ["variables in variables", "", bomb], ["a long gap in a variable", "", `body{background:var(--a,${" ".repeat(400_000)}x}`]]) {
+      const t = performance.now();
+      read(html, css);
+      const ms = performance.now() - t;
+      assert.ok(ms < 1000, `${what} ${ms | 0} ms`);
+    }
+  });
+
+  test("what a normal page says is still found", async () => {
+    const { extractContext } = await import(`${SRC}lib/generator/context.ts`);
+    const { extractBrandTokens, extractLogoCandidates } = await import(`${SRC}lib/generator/brand.ts`);
+    const mark = `<svg class="logo" viewBox="0 0 9 9"><title>Acme</title><path d="M0 0${"h9v9".repeat(60)}"/></svg>`;
+    const html = `<head><title>Acme &amp; Sons | Bakery</title><meta name="theme-color" content="constructor"><style>:root{--brand:#0a7d4f}body{background:#fffdf5;font-family:"Lora",serif}</style>
+      <script type="application/ld+json">{"logo":{"@type":"ImageObject","url":"/mark.png"}}</script></head>
+      <body><!-- <p>old@acme.test</p> --><header><a href="/">${mark}</a><nav><a href="https://www.instagram.com/acme/">Us</a></nav></header><h1>Fresh bread</h1><p>Write to hello@acme.co or call +44 20 7946 0958.</p></body>`;
+    const url = new URL("https://acme.co/");
+    const site = extractContext(html, url, "");
+    assert.deepEqual([site.title, site.emails, site.phones, site.fonts, site.scheme], ["Acme & Sons | Bakery", ["hello@acme.co"], ["+44 20 7946 0958"], ["Lora"], "light"]);
+    assert.equal(site.text, "Us . Fresh bread. Write to hello@acme.co or call +44 20 7946 0958.");
+    assert.deepEqual(site.socials, [{ platform: "instagram", url: "https://www.instagram.com/acme/" }]);
+    const { primary, background, bodyFont } = extractBrandTokens(html, "", site);
+    assert.deepEqual({ primary, background, bodyFont }, { primary: "#0a7d4f", background: "#fffdf5", bodyFont: "Lora" });
+    assert.deepEqual(extractLogoCandidates(html, url, site), [{ source: "header", svg: mark }, { source: "header", svg: mark }, { source: "schema", url: "https://acme.co/mark.png" }]);
+  });
+
+  test("a website's logo belongs to no account, since one read serves everybody", async (t) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "pocket-cards-logo-"));
+    const web = http.createServer((q, s) => s.setHeader("content-type", q.url === "/" ? "text/html" : "image/svg+xml").end(q.url === "/" ? '<link rel="icon" href="/logo.svg">' : `<svg xmlns="http://www.w3.org/2000/svg"><path fill="#a33" d="M0 0${"h9v9".repeat(40)}"/></svg>`));
+    await new Promise((r) => web.listen(0, "127.0.0.1", r));
+    // Every request goes to the server above; the guards refuse a local address given by name.
+    const real = http.request, before = process.env.POCKET_CARDS_DATA_DIR;
+    http.request = (u, o, cb) => real({ host: "127.0.0.1", port: web.address().port, path: u.pathname, signal: o.signal, agent: false }, cb);
+    syncBuiltinESMExports();
+    process.env.POCKET_CARDS_DATA_DIR = dir;
+    t.after(() => {
+      http.request = real;
+      syncBuiltinESMExports();
+      if (before === undefined) delete process.env.POCKET_CARDS_DATA_DIR; else process.env.POCKET_CARDS_DATA_DIR = before;
+      web.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const { analyzeBrand } = await import(`${SRC}lib/generator/brand.ts`);
+    const { profile } = await analyzeBrand("http://logo.test/", "first-reader");
+    const { uploads } = JSON.parse(readFileSync(path.join(dir, "db.json"), "utf8"));
+    assert.deepEqual(uploads.map((u) => [`/api/files/${u.id}`, u.ownerId]), [[profile.logoUrl, "system"]]);
   });
 });
 

@@ -7,6 +7,7 @@
  *
  * Swappable for a real database later: keep callers on readDb()/mutate().
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -184,12 +185,12 @@ const toShape = (doc: unknown): DbShape => ({ ...empty(), ...((doc && typeof doc
  * have saved since this one last looked, so a copy held in memory is never trusted on its own:
  * every read asks for the row "unless it is still version N" and reuses the copy only when the
  * answer is empty. (Serving the copy for a while without asking made a sign-in or a card added
- * to a holder through one instance invisible to the others.) `full` always downloads the row.
+ * to a holder through one instance invisible to the others.)
  */
-async function remoteLoad(cfg: SupabaseConfig, full: boolean): Promise<{ data: DbShape; version: number }> {
+async function remoteLoad(cfg: SupabaseConfig): Promise<{ data: DbShape; version: number }> {
   const c = rg.__pocketCardsRemote;
   let row: { doc: unknown; version: number } | null;
-  if (!full && c && c.version >= 0) {
+  if (c && c.version >= 0) {
     row = await readStateIfChanged(cfg, c.version);
     // Unchanged. Hand out the newest copy we hold: a save of ours may have landed meanwhile.
     if (!row) return rg.__pocketCardsRemote ?? c;
@@ -208,18 +209,52 @@ async function remoteLoad(cfg: SupabaseConfig, full: boolean): Promise<{ data: D
   return next;
 }
 
+/**
+ * One API request asks Supabase for the state once: the session check and the handler's own
+ * reads share the answer. A save drops it, so a read after a save asks again.
+ */
+interface RequestScope {
+  read: Promise<{ data: DbShape; version: number }> | null;
+}
+const requestScope = new AsyncLocalStorage<RequestScope>();
+
+export function withRequestReads<T>(fn: () => Promise<T>): Promise<T> {
+  return requestScope.run({ read: null }, fn);
+}
+
+function requestLoad(cfg: SupabaseConfig): Promise<{ data: DbShape; version: number }> {
+  const scope = requestScope.getStore();
+  if (!scope) return remoteLoad(cfg);
+  if (!scope.read) {
+    const read = remoteLoad(cfg);
+    scope.read = read;
+    read.catch(() => { if (scope.read === read) scope.read = null; });
+  }
+  return scope.read;
+}
+
 function remoteMutate<T>(cfg: SupabaseConfig, fn: (db: DbShape) => T | Promise<T>): Promise<T> {
+  const scope = requestScope.getStore();
   const run = async () => {
-    for (let attempt = 0; attempt < 6; attempt++) {
-      const { data, version } = await remoteLoad(cfg, true);
+    for (let attempt = 0; attempt < 7; attempt++) {
+      // Start from what this request already read (or a newer copy saved here since); the write
+      // only succeeds if that is still the stored version, otherwise read again and reapply.
+      let current: { data: DbShape; version: number } | null = null;
+      if (attempt === 0 && scope?.read) {
+        const seen = await scope.read;
+        const held = rg.__pocketCardsRemote;
+        current = held && held.version > seen.version ? held : seen;
+      }
+      const { data, version } = current ?? (await remoteLoad(cfg));
       const draft = structuredClone(data);
       const result = await fn(draft);
       if (await writeState(cfg, draft, version)) {
         rg.__pocketCardsRemote = { data: draft, version: version + 1, queue: rg.__pocketCardsRemote?.queue ?? Promise.resolve() };
+        if (scope) scope.read = null;
         return result;
       }
       // Another instance saved first: re-read and apply the change again.
-      await sleep(40 * (attempt + 1) + Math.random() * 60);
+      if (attempt > 0) await sleep(40 * attempt + Math.random() * 60);
     }
     throw new Error("Could not save: too many concurrent updates, please retry");
   };
@@ -229,10 +264,13 @@ function remoteMutate<T>(cfg: SupabaseConfig, fn: (db: DbShape) => T | Promise<T
   return p;
 }
 
-/** Read the current state. Treat the result as read-only; use mutate() to change it. */
-export async function readDb(): Promise<Readonly<DbShape>> {
+/**
+ * Read the current state. Treat the result as read-only; use mutate() to change it.
+ * `latest` looks again instead of sharing what this request already read.
+ */
+export async function readDb({ latest = false } = {}): Promise<Readonly<DbShape>> {
   const cfg = supabaseConfig();
-  if (cfg) return (await remoteLoad(cfg, false)).data;
+  if (cfg) return (await (latest ? remoteLoad(cfg) : requestLoad(cfg))).data;
   return load(store());
 }
 

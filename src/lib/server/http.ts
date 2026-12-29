@@ -4,6 +4,7 @@
 import { unstable_rethrow } from "next/navigation";
 import { ZodError, type ZodType } from "zod";
 import type { ApiResult } from "../types";
+import { withRequestReads } from "./db";
 
 export class HttpError extends Error {
   constructor(
@@ -72,7 +73,7 @@ export function route<A extends unknown[]>(fn: (...args: A) => Promise<Response>
   return async (...args: A): Promise<Response> => {
     try {
       if (args[0] instanceof Request) assertSameSite(args[0]);
-      return await fn(...args);
+      return await withRequestReads(() => fn(...args));
     } catch (e) {
       if (e instanceof HttpError) return fail(e.status, e.code, e.detail);
       if (e instanceof ZodError) return fail(400, "invalid_body", zodMessage(e));

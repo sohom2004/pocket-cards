@@ -206,6 +206,11 @@ export interface GenerateRequest {
   variants?: number;
   /** Put the logo found on the website on the card when no logo was uploaded (default true). */
   useSiteLogo?: boolean;
+  /**
+   * Skip the AI model and answer at once from the built-in designer. The wizard sends one quick
+   * request next to the normal one, so there is something to look at while the model thinks.
+   */
+  quick?: boolean;
   /** Random seed; send a new one for "More variations" so results differ. */
   seed?: number;
   /** Fingerprints ("layout|effect|typography") of designs already shown, so new ones don't repeat them. */

@@ -15,7 +15,7 @@ export const POST = route(async (request: Request) => {
   rateLimit(`brand:user:${user.id}`, 30, 60 * 60_000);
   const { website } = await parseJson(request, BrandRequestSchema);
   try {
-    const { profile } = await analyzeBrand(website, user.id);
+    const { profile } = await analyzeBrand(website);
     return ok(profile);
   } catch (e) {
     throw badRequest("website_unreadable", (e as Error).message);

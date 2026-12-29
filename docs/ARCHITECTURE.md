@@ -29,7 +29,7 @@ Uploads saved to `data/uploads/<id>.<ext>`, served by `GET /api/files/[id]`.
 **Hosted (Vercel):** when `SUPABASE_URL` + `SUPABASE_SECRET_KEY` are set, the same `readDb()` /
 `mutate()` API stores the document in Supabase (`public.pocket_cards_state`, one jsonb row) with
 optimistic versioned writes, so concurrent serverless instances retry instead of overwriting each
-other, and uploads go to a private Storage bucket (`src/lib/server/supabase.ts`, schema in
+other (an API request reads the row once and shares it, see `withRequestReads()`), and uploads go to a private Storage bucket (`src/lib/server/supabase.ts`, schema in
 `supabase/migrations/`). Rate limits and the LLM queue are per instance in that setup.
 
 ## Auth
@@ -77,7 +77,7 @@ getPublishedDesign(id: string): Promise<PublishedDesign | null>
 | PATCH `/api/holder/[cardId]` | `{ note }` | `HeldCard` |
 | DELETE `/api/holder/[cardId]` | — | `null` |
 | POST `/api/holder/expand` | — | `PublicUser` (+1 holder; later gated by purchase) |
-| POST `/api/generate` | `GenerateRequest` | `GenerateResponse` — signed-in only, 40/hour per user (`custom` mode → 403 unless premium) |
+| POST `/api/generate` | `GenerateRequest` | `GenerateResponse` — signed-in only, 40/hour per user; `quick: true` skips the AI model and has its own 40/hour (`custom` mode → 403 unless premium) |
 | POST `/api/uploads` | multipart `file` (image ≤ 4 MB: png/jpg/webp/svg) | `{ id, url }` |
 | GET `/api/files/[id]` | — | the file |
 | GET `/api/gallery` | `?q=&tag=` | `PublishedDesign[]` |
@@ -106,6 +106,8 @@ Capacity = `user.holders * HOLDER_SLOT_SIZE` (10). Users start with 1 holder.
    normalised to hex; contrast between ink and background enforced (WCAG ≥ 4.5).
 5. **Fallback** — no key or LLM error → deterministic heuristic generator (keyword → mood →
    palette/typography/effect), so the app always works.
+   The wizard sends a `quick` request next to the normal one: built-in designs show at once and
+   the AI ones are added below them when the model answers.
 6. **Custom (premium)** — prompt asks for an SVG `path` outline + artwork in the card
    viewBox. Artwork is sanitised with an allowlist (path, rect, circle, ellipse, line,
    polyline, polygon, g, text, linearGradient, radialGradient, stop, defs; no scripts,
@@ -119,6 +121,10 @@ detect it through `src/lib/client/native.ts`: the user agent carries `PocketCard
 `<html>` gets `data-native="android"` before first paint, and `window.PocketCardsNative`
 offers share, print, haptics, tilt and "server unreachable". `Card3D` follows the phone's tilt
 through `subscribeTilt()`. Everything is a no-op in a browser.
+
+**App updates:** `ANDROID_APP_VERSION` (`src/lib/client/app-links.ts`) is the newest published
+version. An installed app older than it shows a dismissible notice in the shell and an Update
+action in Settings (`src/components/shell/AppUpdate.tsx`). Release steps are in `android/README.md`.
 
 Weak phones get a cheaper rendering tier, `<html data-perf="low">` (`src/components/perf.ts`,
 "Low-power tier" in `globals.css`): no backdrop blur or blurred glows, looping card effects held

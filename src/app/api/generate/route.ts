@@ -11,10 +11,12 @@ import { llmConfig } from "@/lib/server/settings";
  */
 export const POST = route(async (request: Request) => {
   const user = await requireUser();
-  rateLimit(`generate:user:${user.id}`, 40, 60 * 60_000);
-  rateLimit(`generate:ip:${clientIp(request)}`, 80, 60 * 60_000);
   const body = await parseJson(request, GenerateRequestSchema);
+  // Quick requests never reach the model, so they don't use up the AI allowance.
+  const bucket = body.quick ? "generate-quick" : "generate";
+  rateLimit(`${bucket}:user:${user.id}`, 40, 60 * 60_000);
+  rateLimit(`${bucket}:ip:${clientIp(request)}`, 80, 60 * 60_000);
   if (body.mode === "custom" && !user.premium) throw forbidden("premium_required");
-  const result = await generateCards(body, { premium: user.premium, llm: llmConfig() });
+  const result = await generateCards(body, { premium: user.premium, llm: llmConfig(), signal: request.signal });
   return ok(result);
 });

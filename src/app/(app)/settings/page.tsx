@@ -4,9 +4,11 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { HOLDER_SLOT_SIZE, type UserSettings } from "@/lib/types";
 import { api, errorMessage } from "@/lib/client/api";
+import { ANDROID_APP_VERSION } from "@/lib/client/app-links";
 import { useSession, useToast } from "@/components/providers";
+import { UpdateLink, UpdateSteps, useAppUpdate } from "@/components/shell/AppUpdate";
 import { ConfirmSheet, Field, PageHeader, Sheet, Spinner, Switch } from "@/components/ui";
-import { IconGem, IconHolder, IconLogout, IconPlus, IconTrash, IconUser } from "@/components/icons";
+import { IconGem, IconHolder, IconLogout, IconPhoneDown, IconPlus, IconTrash, IconUser } from "@/components/icons";
 
 function Section({ icon, title, children, description }: { icon: React.ReactNode; title: string; description?: string; children: React.ReactNode }) {
   return (
@@ -26,6 +28,8 @@ function Section({ icon, title, children, description }: { icon: React.ReactNode
 export default function SettingsPage() {
   const toast = useToast();
   const { user, setUser, refresh } = useSession();
+  const app = useAppUpdate();
+  const [updateStarted, setUpdateStarted] = useState(false);
   const [settings, setSettings] = useState<UserSettings | null>(null);
   const [premiumBusy, setPremiumBusy] = useState(false);
   const [expanding, setExpanding] = useState(false);
@@ -127,6 +131,22 @@ export default function SettingsPage() {
             <button type="button" className="btn" onClick={addHolder} disabled={expanding}>{expanding ? <Spinner /> : <IconPlus />}Add Holder</button>
           </div>
         </Section>
+
+        {app && (
+          <Section icon={<IconPhoneDown />} title="Android app">
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/8 bg-white/[0.03] px-4 py-3.5">
+              <div className="min-w-[150px] flex-1">
+                <p className="text-[15px] font-medium tabular-nums [overflow-wrap:anywhere]">Version {app.installed}</p>
+                <p className="text-3 text-[12.5px]" aria-live="polite">
+                  {app.status === "current" && "Up to date"}
+                  {app.status === "unknown" && "This is a test build, so updates aren\u2019t offered here."}
+                  {app.status === "outdated" && (updateStarted ? <UpdateSteps /> : `Version ${ANDROID_APP_VERSION} is available.`)}
+                </p>
+              </div>
+              {app.status === "outdated" && <UpdateLink started={updateStarted} onStart={() => setUpdateStarted(true)} />}
+            </div>
+          </Section>
+        )}
 
         <Section icon={<IconTrash />} title="Delete account" description="Removes your profile, cards, images, holder and published designs for good. Your card links stop working.">
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/8 bg-white/[0.03] px-4 py-3.5">

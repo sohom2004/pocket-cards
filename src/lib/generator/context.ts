@@ -1,6 +1,14 @@
 /**
  * Business-website context extraction for the generator.
  * Fetches a page server-side with SSRF guards and pulls out brand signals.
+ *
+ * Contents (line):
+ *      21  What a website read gives
+ *      98  Address checks
+ *     192  Downloading
+ *     252  Extraction: blocks and tags, text, CSS, fonts, colours
+ *     422  extractContext
+ *     498  Stylesheets, fetchSitePage, fetchSiteContext
  */
 import { lookup as dnsLookup, type LookupAddress } from "node:dns";
 import http, { type IncomingMessage } from "node:http";
@@ -250,8 +258,7 @@ export const attr = (tag: string, name: string): string | undefined => {
 };
 
 function metaContent(html: string, key: string): string | undefined {
-  const tags = html.match(/<meta\b[^>]{0,1000}>/gi) ?? [];
-  for (const t of tags) {
+  for (const t of openTags(html, "meta")) {
     const n = (attr(t, "name") ?? attr(t, "property") ?? attr(t, "itemprop") ?? "").toLowerCase();
     if (n === key) {
       const c = attr(t, "content");
@@ -271,15 +278,57 @@ export function absolutise(href: string | undefined, base: URL): string | undefi
   }
 }
 
+export interface Block { tag: string; open: string; inner: string }
+
+/**
+ * Splits out every <tag …>…</tag>, for the given tags, in one linear pass (a regex with a lazy
+ * [\s\S]*? takes quadratic time on a page full of unclosed tags). Comments are left out too.
+ */
+export function splitBlocks(html: string, tags: string[]): { rest: string; blocks: Block[] } {
+  const blocks: Block[] = [];
+  const starts = new RegExp(`<(?:(${tags.join("|")})(?=[\\s/>])|!--)`, "gi");
+  const unclosed = new Set<string>();
+  let rest = "";
+  let from = 0;
+  for (let m = starts.exec(html); m; m = starts.exec(html)) {
+    const tag = m[1]?.toLowerCase() ?? "";
+    if (unclosed.has(tag)) continue;
+    const openEnd = tag ? html.indexOf(">", m.index) : m.index + 3;
+    const closer = tag ? new RegExp(`</${tag}(?=[\\s/>])`, "gi") : /-->/g;
+    closer.lastIndex = openEnd;
+    const close = openEnd === -1 ? -1 : (closer.exec(html)?.index ?? -1);
+    if (close === -1) { unclosed.add(tag); continue; }
+    if (tag) blocks.push({ tag, open: html.slice(m.index, openEnd + 1), inner: html.slice(openEnd + 1, close) });
+    const end = html.indexOf(">", close);
+    rest += html.slice(from, m.index) + " ";
+    from = end === -1 ? html.length : end + 1;
+    starts.lastIndex = from;
+  }
+  return { rest: rest + html.slice(from), blocks };
+}
+
+/** Every opening tag of a kind, up to 1000 characters. Linear, also on a page full of unclosed tags. */
+export function openTags(html: string, name: string): string[] {
+  const starts = new RegExp(`<${name}\\b`, "gi");
+  const out: string[] = [];
+  let end = -1;
+  for (let m = starts.exec(html); m; m = starts.exec(html)) {
+    if (end < starts.lastIndex) end = html.indexOf(">", starts.lastIndex);
+    if (end === -1) break;
+    if (end - starts.lastIndex > 1000) continue;
+    out.push(html.slice(m.index, end + 1));
+    starts.lastIndex = end + 1;
+  }
+  return out;
+}
+
 export function extractVisibleText(html: string, max = 1500): string {
-  const text = html
-    .replace(/<(script|style|noscript|svg|template|iframe|head)\b[\s\S]*?<\/\1\s*>/gi, " ")
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/section|\/header|\/footer)\b[^>]{0,1000}>/gi, ". ")
-    .replace(/<[^>]+>/g, " ");
+  const text = splitBlocks(html, ["script", "style", "noscript", "svg", "template", "iframe", "head"]).rest
+    .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/section|\/header|\/footer)\b[^<>]{0,1000}>/gi, ". ")
+    .replace(/<[^<>]{1,20000}>/g, " ");
   return decodeEntities(text)
     .replace(/\s+/g, " ")
-    .replace(/(\s*\.\s*){2,}/g, ". ")
+    .replace(/ ?\.(?: ?\.)+ ?/g, ". ")
     .replace(/^[.\s]+/, "")
     .trim()
     .slice(0, max);
@@ -287,9 +336,8 @@ export function extractVisibleText(html: string, max = 1500): string {
 
 /** All CSS on the page: <style> blocks, style="" attributes, plus any fetched external stylesheets. */
 export function collectCss(html: string, extraCss = ""): string {
-  const sources: string[] = [];
-  for (const m of html.matchAll(/<style\b[^>]{0,1000}>([\s\S]*?)<\/style\s*>/gi)) sources.push(m[1]);
-  for (const m of html.matchAll(/\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) sources.push(m[1] ?? m[2] ?? "");
+  const sources: string[] = splitBlocks(html, ["style"]).blocks.map((b) => b.inner);
+  for (const m of html.matchAll(/\sstyle\s*=\s*(?:"([^"]{0,4000})"|'([^']{0,4000})')/gi)) sources.push(m[1] ?? m[2] ?? "");
   if (extraCss) sources.push(extraCss);
   return sources.join("\n").slice(0, 1_200_000);
 }
@@ -319,8 +367,8 @@ export function extractFonts(html: string, extraCss = "", limit = 4): string[] {
     }
   }
   const css = collectCss(html, extraCss);
-  for (const m of css.matchAll(/@font-face\s*{[^}]*?font-family\s*:\s*([^;}]+)/gi)) bump(m[1], 2);
-  for (const m of css.matchAll(/font-family\s*:\s*([^;}]+)/gi)) bump(m[1].split(",")[0]);
+  for (const m of css.matchAll(/@font-face\s{0,20}{[^{}]{0,2000}?font-family\s*:\s*([^;}]{1,200})/gi)) bump(m[1], 2);
+  for (const m of css.matchAll(/font-family\s*:\s*([^;}]{1,400})/gi)) bump(m[1].split(",")[0]);
   return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([n]) => n).slice(0, limit);
 }
 
@@ -328,9 +376,10 @@ export function extractFonts(html: string, extraCss = "", limit = 4): string[] {
 export function extractScheme(html: string, extraCss = ""): "dark" | "light" | undefined {
   const css = collectCss(html, extraCss);
   const counts = new Map<string, number>();
-  const re = /(?:^|[;{\s])(?:background(?:-color)?|--[\w-]*(?:bg|background)[\w-]*)\s*:\s*(#[0-9a-f]{3,8}\b|rgba?\([^)]*\)|white|black)/gi;
+  const re = /(?:^|[;{\s])(background(?:-color)?|--[\w-]+)\s*:\s*(#[0-9a-f]{3,8}\b|rgba?\([^)]{0,100}\)|white|black)/gi;
   for (const m of css.matchAll(re)) {
-    const hex = parseColor(m[1]);
+    if (!/bg|background/i.test(m[1])) continue;
+    const hex = parseColor(m[2]);
     if (hex) counts.set(hex, (counts.get(hex) ?? 0) + 1);
   }
   const top = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4);
@@ -353,7 +402,7 @@ export function extractColors(html: string, limit = 6, extraCss = ""): string[] 
     counts.set(hex, (counts.get(hex) ?? 0) + w);
   };
   for (const m of css.matchAll(/#(?:[0-9a-f]{6}|[0-9a-f]{3})\b/gi)) bump(parseColor(m[0]));
-  for (const m of css.matchAll(/(?:rgba?|hsla?)\([^)]*\)/gi)) bump(parseColor(m[0]));
+  for (const m of css.matchAll(/(?:rgba?|hsla?)\([^)]{0,100}\)/gi)) bump(parseColor(m[0]));
   // Merge near-duplicates (same hue family & lightness) so ranking isn't fragmented.
   const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
   const out: string[] = [];
@@ -372,7 +421,7 @@ export function extractColors(html: string, limit = 6, extraCss = ""): string[] 
 
 export function extractContext(html: string, base: URL, extraCss = ""): SiteContext {
   const head = html.slice(0, 200000);
-  const titleRaw = head.match(/<title\b[^>]{0,1000}>([\s\S]*?)<\/title>/i)?.[1];
+  const titleRaw = splitBlocks(head, ["title"]).blocks[0]?.inner;
   const title = titleRaw ? decodeEntities(titleRaw).replace(/\s+/g, " ").trim().slice(0, 160) : undefined;
   const description = (metaContent(head, "description") ?? metaContent(head, "og:description"))?.slice(0, 400);
   const siteName = metaContent(head, "og:site_name")?.slice(0, 100) ?? metaContent(head, "application-name")?.slice(0, 100);
@@ -380,7 +429,7 @@ export function extractContext(html: string, base: URL, extraCss = ""): SiteCont
   const theme = parseColor(metaContent(head, "theme-color") ?? metaContent(head, "msapplication-tilecolor"));
 
   const icons: Array<{ url: string; score: number }> = [];
-  for (const t of head.match(/<link\b[^>]{0,1000}>/gi) ?? []) {
+  for (const t of openTags(head, "link")) {
     const rel = (attr(t, "rel") ?? "").toLowerCase();
     if (!/icon|logo|mask-icon/.test(rel)) continue;
     const url = absolutise(attr(t, "href"), base);
@@ -390,7 +439,7 @@ export function extractContext(html: string, base: URL, extraCss = ""): SiteCont
     icons.push({ url, score });
   }
   // <img> tags that look like a logo
-  for (const t of html.match(/<img\b[^>]{0,1000}>/gi)?.slice(0, 80) ?? []) {
+  for (const t of openTags(html, "img").slice(0, 80)) {
     const hay = `${attr(t, "src") ?? ""} ${attr(t, "alt") ?? ""} ${attr(t, "class") ?? ""} ${attr(t, "id") ?? ""}`.toLowerCase();
     if (!hay.includes("logo")) continue;
     const url = absolutise(attr(t, "src"), base);
@@ -408,8 +457,8 @@ export function extractContext(html: string, base: URL, extraCss = ""): SiteCont
   const colors = extractColors(html, 6, extraCss);
   if (theme && !isNeutral(theme) && !colors.includes(theme)) colors.unshift(theme);
 
-  const fullText = decodeEntities(html.replace(/<(script|style)\b[\s\S]*?<\/\1\s*>/gi, " "));
-  const emails = [...new Set((fullText.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? []).map((e) => e.toLowerCase()))]
+  const fullText = decodeEntities(splitBlocks(html, ["script", "style"]).rest);
+  const emails = [...new Set((fullText.match(/[A-Z0-9._%+-]{1,64}@[A-Z0-9.-]{1,120}\.[A-Z]{2,24}/gi) ?? []).map((e) => e.toLowerCase()))]
     .filter((e) => !/\.(png|jpe?g|webp|gif|svg)$/.test(e) && !/example\.|sentry|wixpress/.test(e))
     .slice(0, 5);
   const phones = [...new Set((fullText.match(/(?:tel:)?\+?\d[\d\s().-]{7,18}\d/g) ?? []).map((p) => p.replace(/^tel:/, "").trim()))]
@@ -417,7 +466,7 @@ export function extractContext(html: string, base: URL, extraCss = ""): SiteCont
     .slice(0, 5);
 
   const socials: SocialLink[] = [];
-  for (const t of html.match(/<a\b[^>]{0,1000}>/gi)?.slice(0, 600) ?? []) {
+  for (const t of openTags(html, "a").slice(0, 600)) {
     const url = absolutise(attr(t, "href"), base);
     if (!url) continue;
     const platform = socialPlatformFor(url);
@@ -449,7 +498,7 @@ export function extractContext(html: string, base: URL, extraCss = ""): SiteCont
 /** Linked stylesheets (most sites keep their brand colours and fonts there, not inline). */
 function stylesheetUrls(html: string, base: URL, max = 4): URL[] {
   const out: URL[] = [];
-  for (const t of html.slice(0, 300000).match(/<link\b[^>]{0,1000}>/gi) ?? []) {
+  for (const t of openTags(html.slice(0, 300000), "link")) {
     if (!/\bstylesheet\b/i.test(attr(t, "rel") ?? "")) continue;
     const href = absolutise(attr(t, "href"), base);
     if (!href || !/^https?:/i.test(href) || /fonts\.googleapis\.com/i.test(href)) continue;

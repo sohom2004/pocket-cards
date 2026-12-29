@@ -24,6 +24,7 @@ const MESSAGES: Record<string, string> = {
   holder_full: "Your holder is full. Add another holder to keep collecting.",
   unauthorized: "Please sign in to continue.",
   premium_required: "Custom designs need Premium. Turn it on in Settings.",
+  artwork_not_accepted: "The artwork is too complex to draw, or nothing in it can be used. The card was not saved.",
   not_found: "We couldn't find that.",
   network: "Can't reach the server. Check your connection and try again.",
   invalid_credentials: "That email and password don't match.",
@@ -67,7 +68,7 @@ async function request<T>(path: string, init?: RequestInit & { json?: unknown })
 }
 
 const get = <T>(path: string, signal?: AbortSignal) => request<T>(path, { method: "GET", signal, cache: "no-store" });
-const post = <T>(path: string, json?: unknown) => request<T>(path, { method: "POST", json: json ?? {} });
+const post = <T>(path: string, json?: unknown, signal?: AbortSignal) => request<T>(path, { method: "POST", json: json ?? {}, signal });
 const patch = <T>(path: string, json: unknown) => request<T>(path, { method: "PATCH", json });
 const del = <T>(path: string) => request<T>(path, { method: "DELETE" });
 
@@ -129,7 +130,7 @@ export const api = {
   reports: {
     create: (body: { kind: "card" | "design"; target: string; reason: "spam" | "impersonation" | "offensive" | "illegal" | "other"; details?: string }) => post<null>("/api/reports", body),
   },
-  generate: (body: GenerateRequest) => post<GenerateResponse>("/api/generate", body),
+  generate: (body: GenerateRequest, signal?: AbortSignal) => post<GenerateResponse>("/api/generate", body, signal),
   brand: (website: string) => post<BrandProfile>("/api/brand", { website }),
   uploads: {
     create: async (file: File) => {

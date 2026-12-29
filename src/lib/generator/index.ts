@@ -7,7 +7,7 @@ import { analyzeBrand } from "./brand";
 import type { SiteContext } from "./context";
 import { BUILTIN_SHAPES, buildBuiltinShape, matchBuiltinShapes } from "./custom";
 import { brandMatchVariant, fallbackVariants, paletteFromBrand, paletteFromColor, detectMoods } from "./fallback";
-import { chat, extractJson, imageForModel, isLlmUsable, userMessage, type ChatMessage, type LlmConfig } from "./llm";
+import { chat, extractJson, imageForModel, isLlmUsable, llmDeadline, userMessage, type ChatMessage, type LlmConfig } from "./llm";
 import { buildContentPolicy, normalizeSpec, wantsBrandColours, wantsImageBackground, type NormalizeContext } from "./normalize";
 import { buildRepairPrompt, buildSystemPrompt, buildUserPrompt } from "./prompt";
 import { buildDirectionSystemPrompt, buildDirectionUserPrompt, directionsToSpecs, enforceDesignRules, recipesInAvoid, type Direction } from "./recipes";
@@ -28,6 +28,8 @@ export interface GeneratorUser {
   premium: boolean;
   /** Effective LLM config (user override or env). null/undefined → offline generator. */
   llm?: Partial<LlmConfig> | null;
+  /** Aborts when the caller stops waiting. */
+  signal?: AbortSignal;
 }
 
 type Variant = GenerateResponse["variants"][number];
@@ -74,9 +76,11 @@ export async function generateCards(input: GenerateRequest, user: GeneratorUser)
   // 2. LLM path
   let variants: Variant[] = [];
   let source: GenerateResponse["source"] = "fallback";
-  if (isLlmUsable(user.llm)) {
+  if (req.quick) {
+    // The caller asked for the built-in designer: nothing to warn about.
+  } else if (isLlmUsable(user.llm)) {
     try {
-      const raw = await runLlm(user.llm, req, site, n, custom, brand);
+      const raw = await runLlm(user.llm, req, site, n, custom, brand, user.signal);
       for (const v of raw.variants.slice(0, n)) {
         const { spec, warnings: w } = normalizeSpec(v.spec, nctx);
         w.forEach((x) => warnings.includes(x) || warnings.push(x));
@@ -139,8 +143,10 @@ export async function generateCards(input: GenerateRequest, user: GeneratorUser)
   return response;
 }
 
-async function runLlm(cfg: LlmConfig, req: GenerateRequest, site: SiteContext | null, n: number, custom: boolean, brandColors: string[]): Promise<LlmVariants> {
-  if (!custom && !wantsFreeForm(req)) return runDirections(cfg, req, site, n, brandColors);
+async function runLlm(cfg: LlmConfig, req: GenerateRequest, site: SiteContext | null, n: number, custom: boolean, brandColors: string[], caller?: AbortSignal): Promise<LlmVariants> {
+  // One time limit for the whole generation, so a repair round can't double the wait.
+  const signal = llmDeadline(caller);
+  if (!custom && !wantsFreeForm(req)) return runDirections(cfg, req, site, n, brandColors, signal);
   let image: string | null = null;
   if (cfg.vision && req.referenceImageUrl) image = await imageForModel(req.referenceImageUrl).catch(() => null);
   // No reference image: let vision models see the website's own preview image instead.
@@ -151,13 +157,13 @@ async function runLlm(cfg: LlmConfig, req: GenerateRequest, site: SiteContext | 
     userMessage(buildUserPrompt({ req, site, variants: n, hasImage, custom }), image),
   ];
   // "More variations" requests run hotter so the model explores further from earlier results.
-  const first = await chat(cfg, messages, { json: true, temperature: req.avoid?.length ? 1 : undefined, maxTokens: custom ? 12000 : 8000 });
+  const first = await chat(cfg, messages, { json: true, temperature: req.avoid?.length ? 1 : undefined, maxTokens: custom ? 12000 : 8000, signal });
   const attempt = parse(first);
   if (attempt.ok) return attempt.data;
 
   // One repair round with the validation errors.
   messages.push({ role: "assistant", content: first.slice(0, 6000) }, { role: "user", content: buildRepairPrompt(attempt.error) });
-  const second = await chat(cfg, messages, { json: true, temperature: 0.3, maxTokens: custom ? 12000 : 8000 });
+  const second = await chat(cfg, messages, { json: true, temperature: 0.3, maxTokens: custom ? 12000 : 8000, signal });
   const retry = parse(second);
   if (retry.ok) return retry.data;
   throw new Error("model output was not valid JSON");
@@ -172,7 +178,7 @@ function wantsFreeForm(req: GenerateRequest): boolean {
  * Art-director path: the model picks recipes, a brand colour, a tone and copy; code builds the
  * card (see recipes.ts). Small JSON, so it is fast and cheap models get it right.
  */
-async function runDirections(cfg: LlmConfig, req: GenerateRequest, site: SiteContext | null, n: number, brandColors: string[]): Promise<LlmVariants> {
+async function runDirections(cfg: LlmConfig, req: GenerateRequest, site: SiteContext | null, n: number, brandColors: string[], signal: AbortSignal): Promise<LlmVariants> {
   const messages: ChatMessage[] = [
     { role: "system", content: buildDirectionSystemPrompt() },
     { role: "user", content: buildDirectionUserPrompt(req, site, n, recipesInAvoid(req.avoid)) },
@@ -189,11 +195,11 @@ async function runDirections(cfg: LlmConfig, req: GenerateRequest, site: SiteCon
       return null;
     }
   };
-  const first = await chat(cfg, messages, { json: true, temperature: req.avoid?.length ? 1 : 0.8, maxTokens: 3000 });
+  const first = await chat(cfg, messages, { json: true, temperature: req.avoid?.length ? 1 : 0.8, maxTokens: 3000, signal });
   let dirs = read(first);
   if (!dirs) {
     messages.push({ role: "assistant", content: first.slice(0, 4000) }, { role: "user", content: 'That was not valid. Return only the JSON object {"variants":[...]} as specified.' });
-    dirs = read(await chat(cfg, messages, { json: true, temperature: 0.3, maxTokens: 3000 }));
+    dirs = read(await chat(cfg, messages, { json: true, temperature: 0.3, maxTokens: 3000, signal }));
   }
   if (!dirs) throw new Error("model output was not valid JSON");
   return { variants: directionsToSpecs(dirs, n, { req, site, brandColors }) } as LlmVariants;

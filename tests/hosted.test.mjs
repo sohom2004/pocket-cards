@@ -3,17 +3,35 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 
-const [A, B] = (process.env.INSTANCE_URLS ?? "http://localhost:3110,http://localhost:3111").split(",");
+// A and B have the AI off; AI is a third instance whose model never answers (tests/mock-model.mjs).
+const [A, B, AI] = (process.env.INSTANCE_URLS ?? "http://localhost:3110,http://localhost:3111,http://localhost:3113").split(",");
+const MOCK = process.env.MOCK_URL ?? "http://127.0.0.1:3112";
+const MODEL = process.env.MODEL_URL ?? "http://127.0.0.1:3114";
 const uniq = () => Math.random().toString(36).slice(2, 10);
+
+/** State-table requests since the last call. */
+const storeCalls = async () => (await fetch(`${MOCK}/__calls`)).json();
+/** The model request whose prompt contains `text`, if it has arrived. */
+const modelCall = async (text) => (await (await fetch(`${MODEL}/__calls`)).json()).find((c) => c.body.includes(text));
+
+/** Asks `check` again until it gives a truthy answer, and returns that. */
+async function until(what, check) {
+  for (const end = Date.now() + 5000; Date.now() < end; await new Promise((r) => setTimeout(r, 25))) {
+    const found = await check();
+    if (found) return found;
+  }
+  assert.fail(`gave up waiting: ${what}`);
+}
 
 /** One simulated browser; every call names the instance that serves it. */
 function client() {
   let cookie = "";
-  return async function call(base, method, path, body) {
+  return async function call(base, method, path, body, init) {
     const headers = { accept: "application/json", "x-forwarded-for": `198.18.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 255)}` };
     if (cookie) headers.cookie = cookie;
-    if (body !== undefined) headers["content-type"] = "application/json";
-    const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const raw = body === undefined || body instanceof FormData || body instanceof ReadableStream;
+    if (body !== undefined && !(body instanceof FormData)) headers["content-type"] = "application/json";
+    const res = await fetch(base + path, { method, headers, body: raw ? body : JSON.stringify(body), ...init });
     for (const c of res.headers.getSetCookie?.() ?? []) {
       const [pair] = c.split(";");
       const [name, value] = pair.split("=");
@@ -67,6 +85,50 @@ describe("two instances share one store", () => {
     assert.equal((await bob(B, "GET", "/api/holder")).json.data.used, 0);
   });
 
+  test("a request reads the store once, and a save adds one write", async () => {
+    const call = client();
+    await signup(call, A, "Counting User");
+    const gen = await call(A, "POST", "/api/generate", { description: "bakery", variants: 1, quick: true });
+    await storeCalls();
+    assert.equal((await call(A, "GET", "/api/cards")).status, 200);
+    assert.deepEqual((await storeCalls()).map((c) => c.split(" ")[0]), ["GET"]);
+    assert.equal((await call(A, "POST", "/api/cards", { name: "One", spec: gen.json.data.variants[0].spec })).status, 201);
+    assert.deepEqual((await storeCalls()).map((c) => c.split(" ")[0]), ["GET", "PATCH"]);
+    assert.equal((await call(B, "GET", "/api/cards")).json.data.length, 1);
+  });
+
+  test("artwork that would be refused today stays on a card that has it, and is refused clearly on any other", async () => {
+    const call = client();
+    await signup(call, A, "Custom Owner");
+    assert.equal((await call(A, "PATCH", "/api/settings", { premium: true })).status, 200);
+    const gen = await call(A, "POST", "/api/generate", { description: "bakery", variants: 1, quick: true });
+    const shape = (artwork) => ({ ...gen.json.data.variants[0].spec, format: "custom", customShape: { path: "M0 0H889V508H0Z", viewBox: { w: 889, h: 508 }, artwork } });
+    const plain = '<circle r="9" fill="#a33"/>';
+    const heavy = `<defs><g id="t">${'<path d="M0 0L9 9"/>'.repeat(300)}</g></defs>${'<use href="#t"/>'.repeat(290)}`;
+    const made = await call(A, "POST", "/api/cards", { name: "Custom", spec: shape(plain) });
+    assert.equal(made.status, 201, JSON.stringify(made.json));
+    const { id } = made.json.data;
+    // As if saved before the rules changed.
+    const state = `${MOCK}/rest/v1/pocket_cards_state`;
+    const [{ doc, version }] = await (await fetch(state)).json();
+    doc.cards.find((c) => c.id === id).spec.customShape.artwork = heavy;
+    await fetch(`${state}?version=eq.${version}`, { method: "PATCH", body: JSON.stringify({ doc, version: version + 1 }) });
+
+    const saved = await call(B, "PATCH", `/api/cards/${id}`, { name: "Renamed", spec: shape(heavy) });
+    assert.equal(saved.status, 200, JSON.stringify(saved.json));
+    assert.equal(saved.json.data.spec.customShape.artwork, heavy);
+    for (const [method, path] of [["POST", "/api/cards"], ["PATCH", `/api/cards/${id}`]]) {
+      const r = await call(A, method, path, { name: "New", spec: shape(heavy + plain) });
+      assert.deepEqual([r.status, r.json.error], [400, "artwork_not_accepted"]);
+      assert.match(r.json.message, /too complex/);
+    }
+    const resized = { ...shape(heavy), customShape: { ...shape(heavy).customShape, viewBox: { w: 60, h: 60 } } };
+    assert.equal((await call(A, "PATCH", `/api/cards/${id}`, { spec: resized })).json.error, "artwork_not_accepted", "the same drawing in another box is a new one");
+    const [card] = (await call(A, "GET", "/api/cards")).json.data;
+    assert.deepEqual([card.name, card.spec.customShape.artwork], ["Renamed", heavy], "a refused save changes nothing");
+    assert.equal((await call(A, "PATCH", `/api/cards/${id}`, { spec: shape(plain) })).json.data.spec.customShape.artwork, plain);
+  });
+
   test("writes racing on both instances are all kept", async () => {
     const alice = client();
     await signup(alice, A, "Racing Owner");
@@ -76,5 +138,50 @@ describe("two instances share one store", () => {
     for (const r of results) assert.equal(r.status, 201, JSON.stringify(r.json));
     assert.equal((await alice(A, "GET", "/api/cards")).json.data.length, 8);
     assert.equal((await alice(B, "GET", "/api/cards")).json.data.length, 8);
+  });
+});
+
+describe("requests that reach the AI", () => {
+  test("a picture saved after the request read the store still reaches the model", async (t) => {
+    const call = client();
+    await signup(call, A, "Late Picture");
+    const leave = new AbortController();
+    t.after(() => leave.abort());
+
+    // The session check reads the store as soon as the request starts. Holding back the rest of
+    // the body keeps the request on that copy while the picture is saved, which is what happens
+    // to a request that joins a website read another request started.
+    await storeCalls();
+    const description = `studio ${uniq()}`;
+    let body;
+    const stream = new ReadableStream({ start: (c) => { body = c; } });
+    body.enqueue(new TextEncoder().encode("{"));
+    call(AI, "POST", "/api/generate", stream, { duplex: "half", signal: leave.signal }).catch(() => {});
+    await until("the request reads the store", async () => (await storeCalls()).length > 0);
+
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    const form = new FormData();
+    form.append("file", new Blob([png], { type: "image/png" }), "logo.png");
+    const saved = await call(A, "POST", "/api/uploads", form);
+    assert.equal(saved.status, 201, JSON.stringify(saved.json));
+
+    const rest = { description, variants: 1, referenceImageUrl: saved.json.data.url, preferences: { effect: "image" } };
+    body.enqueue(new TextEncoder().encode(JSON.stringify(rest).slice(1)));
+    body.close();
+    const asked = await until("the model is asked", () => modelCall(description));
+    assert.ok(asked.body.includes(`data:image/png;base64,${png.toString("base64")}`), "the model was asked without the picture");
+  });
+
+  test("the model call ends when the person leaves", async (t) => {
+    const call = client();
+    await signup(call, A, "Leaving User");
+    const leave = new AbortController();
+    t.after(() => leave.abort());
+    const description = `bakery ${uniq()}`;
+    call(AI, "POST", "/api/generate", { description }, { signal: leave.signal }).catch(() => {});
+    const asked = await until("the model is asked", () => modelCall(description));
+    assert.equal(asked.open, true);
+    leave.abort();
+    await until("the model call ends", async () => !(await modelCall(description)).open);
   });
 });

@@ -52,7 +52,7 @@ async function waitForServer() {
 let code = 1;
 try {
   await waitForServer();
-  const files = process.argv.slice(2).length ? process.argv.slice(2) : [path.join("tests", "api.test.mjs")];
+  const files = process.argv.slice(2).length ? process.argv.slice(2) : [path.join("tests", "api.test.mjs"), path.join("tests", "app-update.test.mjs")];
   const t = spawn(process.execPath, ["--test", "--test-reporter=spec", ...files], {
     env: { ...process.env, BASE_URL: BASE, SERVER_LOG: logFile },
     stdio: "inherit",

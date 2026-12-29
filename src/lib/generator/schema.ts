@@ -63,11 +63,14 @@ export const CardPaletteSchema = z.object({
   accent2: HexColor.optional(),
 });
 
+/** In the units of the drawing. The app draws in tenths of a millimetre, a card is 540 to 890 of those. */
+const BoxSide = z.number().min(50).max(5000);
+
 export const CustomShapeSchema = z.object({
   path: z.string().min(1).max(8000),
   artwork: z.string().max(60000).optional(),
   description: short(200).optional(),
-  viewBox: z.object({ w: z.number().positive().max(10000), h: z.number().positive().max(10000) }).optional(),
+  viewBox: z.object({ w: BoxSide, h: BoxSide }).optional(),
 });
 
 export const CardSpecSchema = z.object({
@@ -117,6 +120,7 @@ export const GenerateRequestSchema = z.object({
   variants: z.number().int().min(1).max(4).optional(),
   seed: z.number().int().min(0).max(2147483647).optional(),
   useSiteLogo: z.boolean().optional(),
+  quick: z.boolean().optional(),
   avoid: z.array(z.string().max(120)).max(60).optional(),
 });
 

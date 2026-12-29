@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
 import { motion } from "motion/react";
 import { useSession } from "@/components/providers";
+import { UpdateNotice } from "@/components/shell/AppUpdate";
 import { IconCards, IconGallery, IconHolder, IconPlus, IconSettings, Logo } from "@/components/icons";
 
 const TABS = [
@@ -83,6 +84,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <main id="main" className="mx-auto w-full max-w-[1180px] flex-1 px-5 pt-5 sm:px-8 md:pt-[104px]" style={{ paddingBottom: "calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 40px)" }}>
         {!user && <div className="pt-6"><div className="skeleton h-9 w-56" /><div className="skeleton mt-4 h-5 w-80 max-w-full" /><div className="skeleton mt-10 h-[360px] w-full" /></div>}
+        {/* only the main lists: not over a form in progress, and Settings has its own row */}
+        {user && <UpdateNotice show={pathname !== "/settings" && TABS.some((t) => t.href === pathname)} />}
         {/* children always render so the route can be prefetched; they stay hidden until the session is known */}
         <div hidden={!user}>{children}</div>
       </main>

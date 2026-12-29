@@ -66,6 +66,23 @@ keyPassword=...
 by a build signed with the same key. On Google Play, enrol in Play App Signing and use this
 key as the upload key.
 
+### Releasing an update
+
+Installed apps show an Update option as soon as the site is deployed with a higher
+`ANDROID_APP_VERSION`, so ship all of these in the same push:
+
+1. Raise `versionCode` (by 1) and `versionName` in `app/build.gradle.kts`. Use plain numbers and
+   dots (`1.0.2`).
+2. `./gradlew assembleRelease`, signed with the same key as before. Android refuses to install an
+   update signed with a different one.
+3. Re-sign the APK as described under "The APK offered on the website" and replace
+   `public/downloads/pocket-cards.apk`.
+4. Set `ANDROID_APP_VERSION` in `src/lib/client/app-links.ts` to the new `versionName`.
+5. `npm test`: it fails when the version in the Gradle file, the site or the APK differs.
+
+When `NEXT_PUBLIC_ANDROID_APP_URL` points to Google Play, deploy the site only once the new
+version is live there; otherwise people are sent to a listing with nothing to update.
+
 ## Shared links opening in the app
 
 The site serves `/.well-known/assetlinks.json` (see `src/app/.well-known/assetlinks.json/route.ts`)

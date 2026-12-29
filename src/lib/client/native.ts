@@ -28,7 +28,11 @@ declare global {
   }
 }
 
-export const NATIVE_UA = /PocketCardsAndroid\/([\d.]+)/;
+/** Captures the installed version, with the "-debug" / "-qa" suffix of test builds. */
+const NATIVE_UA = /PocketCardsAndroid\/(\S+)/;
+
+/** The app version named in a user agent, or null when it isn't the app. */
+export const appVersionIn = (userAgent: string): string | null => NATIVE_UA.exec(userAgent)?.[1] ?? null;
 
 /** Inline script for <head>: tags the document before first paint. Keep it tiny. */
 export const NATIVE_BOOT_SCRIPT = `(function(){try{if(/PocketCardsAndroid\\//.test(navigator.userAgent))document.documentElement.setAttribute("data-native","android")}catch(e){}})()`;
