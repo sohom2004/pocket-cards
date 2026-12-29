@@ -329,12 +329,13 @@ export function extractLogoCandidates(html: string, base: URL, site: SiteContext
 function bakeSvgColors(svg: string, color = "#111111"): string {
   let out = svg.replace(/currentColor/gi, color).replace(/(fill|stroke)\s*=\s*"var\([^"]*\)"/gi, `$1="${color}"`).replace(/(fill|stroke)\s*:\s*var\([^;"]{0,300}\)/gi, `$1:${color}`);
   const open = openTags(out, "svg")[0] ?? "";
-  const shapes = openTags(out.slice(open.length), "(?:path|rect|circle|ellipse|polygon|polyline|text|g|use)");
+  const at = out.indexOf(open); // a file may start with an <?xml …?> line
+  const shapes = openTags(out.slice(at + open.length), "(?:path|rect|circle|ellipse|polygon|polyline|text|g|use)");
   const shapeHasFill = shapes.some((t) => /\sfill\s*=\s*"(?!none)/i.test(t) || /fill\s*:/i.test(t));
   // Root says fill="none" (or nothing) and no shape sets its own fill → the colour came from page CSS.
   if (!shapeHasFill) {
     const fixed = /\sfill\s*=\s*"[^"]*"/i.test(open) ? open.replace(/\sfill\s*=\s*"[^"]*"/i, ` fill="${color}"`) : open.replace(/<svg\b/i, `<svg fill="${color}"`);
-    out = fixed + out.slice(open.length);
+    out = out.slice(0, at) + fixed + out.slice(at + open.length);
   }
   return out;
 }

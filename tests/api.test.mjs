@@ -432,6 +432,8 @@ describe("uploads", () => {
       ['<text font-size="50" stroke-dasharray=".001">abc</text>', '<text font-size="50" stroke-dasharray="none">abc</text>'],
       // Not a size, and a space that is none for a browser.
       ['<symbol id="s" viewBox="0 0 Infinity Infinity"><path d="M0 0h9"/></symbol>', '<symbol id="s"><path d="M0 0h9"/></symbol>'], ['<symbol id="s" viewBox="0 0 1e400 1e400"><path d="M0 0h9"/></symbol>', '<symbol id="s"><path d="M0 0h9"/></symbol>'],
+      ...["scale(0.001,,0.001)", "scale(,0.001)", "scale(0.001,)", "scale(0.001),,scale(1)", "scale(0.001),"].map((odd) => [`<g transform="${odd}"><path d="M0 0h9"/></g>`, '<g><path d="M0 0h9"/></g>']),
+      ['<g transform="translate(1-2) , scale( 2 , 3 )rotate(4 5,6)"><path d="M0 0h9"/></g>', '<g transform="translate(1-2) , scale( 2 , 3 )rotate(4 5,6)"><path d="M0 0h9"/></g>'],
       ['<g transform="scale(0.001\u00a0)"><path d="M0 0h9"/></g>', '<g><path d="M0 0h9"/></g>'],
       ['<rect width="100%" height="50%" x="1e9foo"/>', '<rect width="99" height="49.5"/>'], ['<g transform="scale(9foo)"><path d="M0 0h9l5"/></g>', '<g><path d="M0 0h9"/></g>'],
     ];
@@ -666,9 +668,14 @@ describe("reading a website", () => {
     assert.deepEqual(extractLogoCandidates(html, url, site), [{ source: "header", svg: mark }, { source: "header", svg: mark }, { source: "schema", url: "https://acme.co/mark.png" }]);
   });
 
-  test("a website's logo belongs to no account, since one read serves everybody", async (t) => {
+  test("a website's logo belongs to no account, since one read serves everybody, and is kept whole", async (t) => {
     const dir = mkdtempSync(path.join(tmpdir(), "pocket-cards-logo-"));
-    const web = http.createServer((q, s) => s.setHeader("content-type", q.url === "/" ? "text/html" : "image/svg+xml").end(q.url === "/" ? '<link rel="icon" href="/logo.svg">' : `<svg xmlns="http://www.w3.org/2000/svg"><path fill="#a33" d="M0 0${"h9v9".repeat(40)}"/></svg>`));
+    const shape = `d="M0 0${"h9v9".repeat(40)}"/></svg>`;
+    const pages = {
+      "/": '<link rel="icon" href="/logo.svg">', "/logo.svg": `<svg xmlns="http://www.w3.org/2000/svg"><path fill="#a33" ${shape}`,
+      "/plain": '<link rel="icon" href="/plain.svg">', "/plain.svg": `<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg"><path ${shape}`,
+    };
+    const web = http.createServer((q, s) => s.writeHead(pages[q.url] ? 200 : 404, { "content-type": q.url.endsWith(".svg") ? "image/svg+xml" : "text/html" }).end(pages[q.url]));
     await new Promise((r) => web.listen(0, "127.0.0.1", r));
     // Every request goes to the server above; the guards refuse a local address given by name.
     const real = http.request, before = process.env.POCKET_CARDS_DATA_DIR;
@@ -686,6 +693,9 @@ describe("reading a website", () => {
     const { profile } = await analyzeBrand("http://logo.test/", "first-reader");
     const { uploads } = JSON.parse(readFileSync(path.join(dir, "db.json"), "utf8"));
     assert.deepEqual(uploads.map((u) => [`/api/files/${u.id}`, u.ownerId]), [[profile.logoUrl, "system"]]);
+    // Without a colour of its own a logo gets one, also behind an <?xml?> line.
+    const plain = (await analyzeBrand("http://logo.test/plain")).profile.logoUrl.split("/").pop();
+    assert.match(readFileSync(path.join(dir, "uploads", `${plain}.svg`), "utf8"), /^(<\?xml version="1\.0"\?>\s*)?<svg [^<>]*fill="#[0-9a-f]{6}"[^<>]*><path d="M0 0(h9v9){40}"\/><\/svg>\s*$/i);
   });
 });
 

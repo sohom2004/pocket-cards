@@ -12,6 +12,7 @@ const PATH_NUMBER = "[-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[-+]?\\d+)?";
 export const PLAIN_NUMBER = new RegExp(`^${NUMBER}$`, "i");
 /** What separates numbers in a drawing. "\s" would also take spaces that a browser refuses. */
 const GAP = "[ \\t\\n\\f\\r,]";
+const SPACE = "[ \\t\\n\\f\\r]";
 const LENGTH = new RegExp(`^(${NUMBER})(px|in|cm|mm|q|pt|pc|em|rem|%)?$`, "i");
 const PIXELS: Record<string, number> = { px: 1, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, pt: 96 / 72, pc: 16, em: 16, rem: 16 };
 
@@ -136,8 +137,7 @@ export function readPoints(v: string): { end: number; length: number; lines: num
   return { end, lines: 1, length: length + (first ? Math.hypot(first[0] - last[0], first[1] - last[1]) : 0) };
 }
 
-const STEP = new RegExp(`${GAP}*(matrix|translate|scale|rotate|skewX|skewY)[ \\t\\n\\f\\r]*\\(([^()]*)\\)${GAP}*`, "y");
-const NOT_GAP = /[^ \t\n\f\r,]/;
+const STEP = new RegExp(`${SPACE}*(matrix|translate|scale|rotate|skewX|skewY)${SPACE}*\\(([^()]*)\\)${SPACE}*(,?)${SPACE}*`, "y");
 const STEP_NUMBERS: Record<string, number[]> = { matrix: [6], translate: [1, 2], scale: [1, 2], rotate: [1, 3], skewX: [1], skewY: [1] };
 
 /** The most a transform makes anything longer; null when it is not valid. */
@@ -148,8 +148,9 @@ export function readTransform(v: string): number | null {
     const m = STEP.exec(v);
     if (!m) return null;
     const n = (m[2].match(new RegExp(PATH_NUMBER, "gi")) ?? []).map(Number);
-    const rest = m[2].replace(new RegExp(PATH_NUMBER, "gi"), "");
-    if (!STEP_NUMBERS[m[1]].includes(n.length) || NOT_GAP.test(rest)) return null;
+    // "0" for each number; at most one comma may stand between two of them, none at an end.
+    const list = m[2].replace(new RegExp(PATH_NUMBER, "gi"), "0").replace(new RegExp(SPACE, "g"), "");
+    if (!STEP_NUMBERS[m[1]].includes(n.length) || !/^0(,?0)*$/.test(list) || (m[3] && STEP.lastIndex === v.length)) return null;
     if (m[1] === "scale") by *= Math.max(...n.map(Math.abs));
     else if (m[1] === "matrix") by *= Math.hypot(...n.slice(0, 4));
     else if (m[1].startsWith("skew")) by *= 1 + Math.abs(Math.tan((n[0] * Math.PI) / 180));

@@ -44,6 +44,7 @@ export default function Page() {
 
       <h2>Keeping and deleting</h2>
       <p>We keep your data for as long as you have an account. You can delete a card, a note or a published design at any time, and you can delete your whole account in Settings or on the <Link href="/account/delete">delete account</Link> page. Deleting your account removes your profile, cards, uploaded images, holder, notes and published designs straight away, and removes your cards from other people&rsquo;s holders. Copies in our providers&rsquo; routine backups are overwritten on their normal schedule.</p>
+      <p>When you enter a website address to design a card, we may store the logo we find on that site. That copy isn&rsquo;t linked to your account, so it stays when you delete your account.</p>
 
       <h2>Security</h2>
       <p>Connections are encrypted (HTTPS), passwords are stored only as salted hashes, and sign-in cookies cannot be read by scripts. No system is perfectly secure; tell us if you think your account has been accessed by someone else.</p>
