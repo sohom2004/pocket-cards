@@ -11,7 +11,8 @@ import {
   LAYOUT_IDS,
   TYPOGRAPHY_IDS,
 } from "../catalog";
-import type { CardContent, CardSpec, GenerateRequest } from "../types";
+import { cleanMotion } from "../motion";
+import type { CardContent, CardSpec, GenerateRequest, MotifId, SiteBackgroundUse } from "../types";
 
 export const HexColor = z
   .string()
@@ -40,6 +41,23 @@ export const SocialLinkSchema = z.object({
 
 const short = (n: number) => z.string().max(n);
 
+const unit = z.number().min(0).max(1);
+export const LogoMarkSchema = z.object({
+  url: AssetUrl,
+  box: z.tuple([unit, unit, unit.positive(), unit.positive()]),
+  ratio: z.number().min(0.02).max(50),
+  emblem: z.tuple([unit, unit, unit.positive(), unit.positive()]).optional(),
+  lettering: unit.optional(),
+  boxed: z.boolean().optional(),
+  pixels: z.number().int().positive().max(20000).optional(),
+  mono: HexColor.optional(),
+  shadow: z.boolean().optional(),
+  whole: z.boolean().optional(),
+  flat: HexColor.optional(),
+});
+
+export const MOTIF_IDS = ["stems", "leaf", "bloom", "arches", "plan", "planes", "gables", "rosette", "engraving", "fan", "gem", "rings", "iris", "frames", "sunrise", "beans", "meter", "vinyl", "waveform", "tiles", "shapes", "dots", "pixels", "quarter", "stripes", "weave", "bridge", "pipes", "bolt", "wheel", "rainbow", "cutouts", "petals", "ripple", "hills", "contours", "coral", "waves", "orbits", "timber", "loaf", "wheat", "grapes", "vineyard", "horizon", "paw", "sprites", "plug", "viaduct", "car", "pole", "kettlebell", "violin", "plate", "logo"] as const satisfies readonly MotifId[];
+
 export const CardContentSchema = z.object({
   name: short(80),
   title: short(100).optional(),
@@ -51,7 +69,9 @@ export const CardContentSchema = z.object({
   address: short(300).optional(),
   socials: z.array(SocialLinkSchema).max(12),
   logoUrl: AssetUrl.optional(),
+  logoMark: LogoMarkSchema.optional(),
   avatarUrl: AssetUrl.optional(),
+  lead: z.enum(["phone", "email", "website"]).optional(),
 });
 
 export const CardPaletteSchema = z.object({
@@ -73,6 +93,22 @@ export const CustomShapeSchema = z.object({
   viewBox: z.object({ w: BoxSide, h: BoxSide }).optional(),
 });
 
+export const CardBackgroundSchema = z.object({
+  effect: z.enum(EFFECT_IDS),
+  intensity: z.number().min(0).max(1),
+  colors: z.array(HexColor).max(5).optional(),
+  angle: z.number().min(-360).max(360).optional(),
+  imageUrl: AssetUrl.optional(),
+  imageOpacity: z.number().min(0).max(1).optional(),
+  imageTone: z.enum(["light", "dark"]).optional(),
+  soft: z.object({ dark: HexColor, light: HexColor, others: z.array(HexColor).max(16).optional(), veil: z.number().min(0).max(1) }).optional(),
+  texture: z.enum(["grid", "dots", "grain", "lines", "waves"]).optional(),
+  // Repaired or dropped, never a reason to refuse a card.
+  motion: z.unknown().transform(cleanMotion).optional(),
+});
+
+const SITE_BACKGROUND_USES = ["all", "first", "none"] as const satisfies readonly SiteBackgroundUse[];
+
 export const CardSpecSchema = z.object({
   version: z.literal(1),
   format: z.enum(FORMAT_IDS),
@@ -80,16 +116,14 @@ export const CardSpecSchema = z.object({
   layout: z.enum(LAYOUT_IDS),
   typography: z.enum(TYPOGRAPHY_IDS),
   palette: CardPaletteSchema,
-  background: z.object({
-    effect: z.enum(EFFECT_IDS),
-    intensity: z.number().min(0).max(1),
-    imageUrl: AssetUrl.optional(),
-    imageOpacity: z.number().min(0).max(1).optional(),
-  }),
+  background: CardBackgroundSchema,
   animation: z.enum(ANIMATION_IDS),
   finish: z.enum(FINISH_IDS),
   cornerRadiusMm: z.number().min(0).max(40).optional(),
   customShape: CustomShapeSchema.optional(),
+  motif: z.enum(MOTIF_IDS).optional(),
+  motifSide: z.enum(["left", "right"]).optional(),
+  siteLook: z.object({ palette: CardPaletteSchema, background: CardBackgroundSchema }).optional(),
   content: CardContentSchema,
   back: z.object({
     enabled: z.boolean(),
@@ -120,6 +154,7 @@ export const GenerateRequestSchema = z.object({
   variants: z.number().int().min(1).max(4).optional(),
   seed: z.number().int().min(0).max(2147483647).optional(),
   useSiteLogo: z.boolean().optional(),
+  siteBackground: z.enum(SITE_BACKGROUND_USES).optional(),
   quick: z.boolean().optional(),
   avoid: z.array(z.string().max(120)).max(60).optional(),
 });

@@ -3,8 +3,10 @@
  * Every JSON endpoint returns ApiResult<T>; helpers unwrap it and throw ApiError.
  */
 import type {
-  ApiResult, BrandProfile, Card, CardSpec, GenerateRequest, GenerateResponse, HeldCard, PublicUser, PublishedDesign, UserSettings,
+  ApiResult, BrandReading, Card, CardSpec, GenerateRequest, GenerateResponse, HeldCard, PublicUser, PublishedDesign, UserSettings,
 } from "@/lib/types";
+import { MAX_UPLOAD_BYTES } from "@/lib/picture-limits";
+import { shrinkForUpload, type UploadUse } from "./shrink-picture";
 
 export class ApiError extends Error {
   status: number;
@@ -29,6 +31,11 @@ const MESSAGES: Record<string, string> = {
   network: "Can't reach the server. Check your connection and try again.",
   invalid_credentials: "That email and password don't match.",
   rate_limited: "Too many attempts. Wait a few minutes and try again.",
+  file_too_large: "This picture is too large to send. Please make it smaller than 4 MB.",
+  picture_unreadable: "This picture can't be read. The file may be damaged. Please try another one.",
+  pictures_busy: "The server is busy with other pictures. Please try again in a minute.",
+  unsupported_type: "Please choose a PNG, JPG, WebP or SVG picture.",
+  empty_file: "This file is empty. Please choose another one.",
   invalid_reset_token: "This reset link is invalid or has expired. Request a new one.",
 };
 
@@ -41,6 +48,13 @@ function humanize(code: string, status: number) {
     return s.charAt(0).toUpperCase() + s.slice(1) + ".";
   }
   return code || "Something went wrong.";
+}
+
+/** What the server says about a picture is written for the person and knows more: how large it is, or that it was not at fault. */
+function ownSentence(code: string, message?: string): string | undefined {
+  // In brackets at the end it quotes the picture library (raster.ts), which nobody has to read.
+  const forPeople = /^pictures?_(too_large|unreadable|busy)$/.test(code) && !/\)\.$/.test(message ?? "");
+  return forPeople ? message : undefined;
 }
 
 async function request<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
@@ -62,8 +76,8 @@ async function request<T>(path: string, init?: RequestInit & { json?: unknown })
   } catch {
     /* non-JSON body */
   }
-  if (!payload || typeof payload !== "object" || !("ok" in payload)) throw new ApiError(res.status, res.ok ? "bad_response" : `request_failed_${res.status}`);
-  if (!payload.ok) throw new ApiError(res.status, payload.error);
+  if (!payload || typeof payload !== "object" || !("ok" in payload)) throw new ApiError(res.status, res.ok ? "bad_response" : res.status === 413 ? "file_too_large" : `request_failed_${res.status}`); // a host ends a large request before the app sees it
+  if (!payload.ok) throw new ApiError(res.status, payload.error, ownSentence(payload.error, (payload as { message?: string }).message));
   return payload.data;
 }
 
@@ -131,9 +145,12 @@ export const api = {
     create: (body: { kind: "card" | "design"; target: string; reason: "spam" | "impersonation" | "offensive" | "illegal" | "other"; details?: string }) => post<null>("/api/reports", body),
   },
   generate: (body: GenerateRequest, signal?: AbortSignal) => post<GenerateResponse>("/api/generate", body, signal),
-  brand: (website: string) => post<BrandProfile>("/api/brand", { website }),
+  brand: (website: string) => post<BrandReading>("/api/brand", { website }),
   uploads: {
-    create: async (file: File) => {
+    /** Sends a picture, made smaller first where it is large. */
+    create: async (picked: File, use?: UploadUse) => {
+      const file = await shrinkForUpload(picked, use);
+      if (file.size > MAX_UPLOAD_BYTES) throw new ApiError(413, "file_too_large");
       const form = new FormData();
       form.append("file", file);
       return request<{ id: string; url: string }>("/api/uploads", { method: "POST", body: form });

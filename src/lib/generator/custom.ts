@@ -1,6 +1,12 @@
 /**
  * Premium custom shapes: prompt section for the LLM, validation of model output,
  * and built-in parametric fallback shapes matched by keyword.
+ *
+ * Contents (line):
+ *    24  Prompt
+ *    44  Does a path cover the card? cleanCustomShape
+ *   152  Built-in shapes
+ *   434  Matching a text to a built-in shape
  */
 import { cardViewBox } from "../catalog";
 import type { CardPalette, CustomShape, Orientation } from "../types";
@@ -131,7 +137,8 @@ export function cleanCustomShape(raw: unknown, orientation: Orientation = "lands
   const box = customViewBox(orientation);
   const shape: CustomShape = { path, viewBox: { w: box.w, h: box.h } };
   if (typeof r.artwork === "string" && r.artwork.trim()) {
-    let art = sanitizeSvg(r.artwork, { maxLength: 12000, maxElements: 60, box: { w: box.w, h: box.h } });
+    // Drawings only: a card prints no words that a model wrote.
+    let art = sanitizeSvg(r.artwork, { maxLength: 12000, maxElements: 60, box: { w: box.w, h: box.h } }).replace(/<text\b[\s\S]*?<\/text>/gi, "");
     if (art) art = tameArtwork(art, box);
     if (art && palette) art = artworkToPalette(art, palette);
     if (art) shape.artwork = art;

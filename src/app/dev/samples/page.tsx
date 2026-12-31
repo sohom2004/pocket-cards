@@ -9,6 +9,9 @@ import { CardRenderer } from "@/components/card/CardRenderer";
  * scripts/sample-designs.mjs, so generator changes can be judged side by side.
  * Open /dev/samples (set DEV_SAMPLES_FILE to read a different file).
  */
+/** Reads a file on every visit, so it is never prerendered. */
+export const instant = false;
+
 interface Sample { brief: string; source: string; variants: Array<{ name: string; rationale?: string; spec: CardSpec }> }
 
 export default async function Page() {

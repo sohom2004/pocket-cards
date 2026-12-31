@@ -1,0 +1,38 @@
+/* Resting state = the still frame. Where animations are off (reduced motion, low-power tier,
+   print) this is exactly what is shown. */
+.canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.fade { transition: opacity 0.5s ease-out; }
+
+.slide { position: absolute; top: 0; bottom: 0; left: 0; width: 200%; }
+.slideTurn { position: absolute; inset: -60%; }
+.slide.moving { animation: slide var(--t) linear infinite; }
+.slide.back { animation-direction: reverse; }
+@keyframes slide { to { transform: translate3d(-50%, 0, 0); } }
+
+.tiles.moving { animation: tiles var(--t) linear infinite; }
+@keyframes tiles { to { transform: translate3d(var(--dx), var(--dy), 0); } }
+
+.picture { position: absolute; inset: 0; background-size: cover; background-position: center; transform: scale(1.04); }
+.picture.moving { animation: grow var(--t) ease-in-out infinite; will-change: transform; }
+@keyframes grow { 0%, 100% { transform: scale(1.04); } 50% { transform: scale(var(--to)) translate3d(var(--dx), var(--dy), 0); } }
+
+.grain { position: absolute; inset: -30%; background-size: 24% 36%; }
+.grain.moving { animation: grain var(--t) steps(1) infinite; }
+@keyframes grain {
+  0%, 100% { transform: none; }
+  12% { transform: translate3d(-6%, 4%, 0); }
+  25% { transform: translate3d(5%, -8%, 0); }
+  37% { transform: translate3d(-3%, -5%, 0); }
+  50% { transform: translate3d(8%, 3%, 0); }
+  62% { transform: translate3d(-8%, 7%, 0); }
+  75% { transform: translate3d(3%, 9%, 0); }
+  87% { transform: translate3d(-5%, -9%, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .moving { animation: none !important; }
+}
+:global(html[data-perf="low"]) .moving { animation: none !important; }
+@media print {
+  .moving { animation: none !important; }
+}

@@ -18,11 +18,18 @@ function ownerOf(db: Readonly<DbShape>, userId: string): Owner {
   return u ? { name: u.name, handle: u.handle } : { name: "Unknown", handle: "unknown" };
 }
 
+/** A card as other people get it: what it remembers for its owner's editor stays behind. */
+export function forOthers(card: Card): Card {
+  const spec = { ...card.spec };
+  delete spec.siteLook;
+  return { ...card, spec };
+}
+
 export async function getCardBySlug(slug: string): Promise<{ card: Card; owner: Owner } | null> {
   await dynamic();
   const db = await readDb();
   const card = db.cards.find((c) => c.slug === slug.toLowerCase());
-  return card ? { card, owner: ownerOf(db, card.ownerId) } : null;
+  return card ? { card: forOthers(card), owner: ownerOf(db, card.ownerId) } : null;
 }
 
 export async function getCardById(id: string): Promise<Card | null> {
@@ -49,7 +56,7 @@ export function holderEntries(db: Readonly<DbShape>, userId: string): HeldCard[]
   const out: HeldCard[] = [];
   for (const e of db.holders[userId] ?? []) {
     const card = db.cards.find((c) => c.id === e.cardId);
-    if (card) out.push({ ...e, card, owner: ownerOf(db, card.ownerId) });
+    if (card) out.push({ ...e, card: forOthers(card), owner: ownerOf(db, card.ownerId) });
   }
   return out.sort((a, b) => b.addedAt.localeCompare(a.addedAt));
 }

@@ -1,9 +1,13 @@
+import { MAX_UPLOAD_BYTES } from "@/lib/picture-limits";
 import { badRequest, HttpError, ok, route } from "@/lib/server/http";
+import { logoMarkOf } from "@/lib/server/logo-mark";
+import { rateLimit } from "@/lib/server/ratelimit";
 import { requireUser } from "@/lib/server/session";
-import { MAX_UPLOAD_BYTES, saveUpload } from "@/lib/server/uploads";
+import { saveUpload } from "@/lib/server/uploads";
 
 export const POST = route(async (request: Request) => {
   const user = await requireUser();
+  rateLimit(`upload:user:${user.id}`, 60, 10 * 60_000);
   // Browsers always declare the size of a form upload; without it the body could be any size.
   const declared = request.headers.get("content-length");
   if (!declared) throw new HttpError(411, "length_required");
@@ -16,5 +20,7 @@ export const POST = route(async (request: Request) => {
   }
   const file = form.get("file");
   if (!file || typeof file === "string") throw badRequest("file_required");
-  return ok(await saveUpload(user.id, file), { status: 201 });
+  const saved = await saveUpload(user.id, file);
+  await logoMarkOf(saved.url, user.id); // measured now, so that saving a card only looks it up
+  return ok(saved, { status: 201 });
 });

@@ -16,6 +16,8 @@ export interface CardGeometry {
   /** Extra safe padding (mm) the silhouette needs, per axis. */
   padX: number;
   padY: number;
+  /** Set on the part of a custom shape the front is laid out in (`textArea` in fit.ts): the whole card, and where on it that part starts, in mm. */
+  card?: { geo: CardGeometry; x: number; y: number };
 }
 
 const n = (v: number) => Math.round(v * 100) / 100;

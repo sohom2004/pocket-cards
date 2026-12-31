@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isLlmUsable, type LlmConfig } from "../generator/llm";
+import { fallbackModels } from "../generator/models";
 import type { UserSettings } from "../types";
 import { mutate, type UserRecord } from "./db";
 import { notFound } from "./http";
@@ -10,10 +11,12 @@ import { notFound } from "./http";
  * reaches a browser and users never enter their own.
  */
 export function llmConfig(): Partial<LlmConfig> {
+  const baseUrl = process.env.LLM_BASE_URL?.trim() || undefined;
   return {
-    baseUrl: process.env.LLM_BASE_URL?.trim() || undefined,
+    baseUrl,
     apiKey: process.env.LLM_API_KEY?.trim() || undefined,
     model: process.env.LLM_MODEL?.trim() || undefined,
+    fallbackModels: fallbackModels(process.env.LLM_FALLBACK_MODELS, baseUrl),
     vision: /^(1|true|yes)$/i.test(process.env.LLM_VISION ?? ""),
   };
 }

@@ -3,13 +3,13 @@
 //     85  auth
 //    152  forgot / reset password
 //    224  cards
-//    292  sharing, holder and gallery
-//    342  uploads
-//    492  settings
-//    503  pages
-//    521  security
-//    596  reading a website
-//    692  account deletion, reports and app pages
+//    298  sharing, holder and gallery
+//    372  uploads
+//    558  settings
+//    569  pages
+//    587  security
+//    674  reading a website
+//    786  account deletion, reports and app pages
 import { test, describe, before } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -253,6 +253,12 @@ describe("cards", () => {
     assert.equal(r.json.error, "premium_required");
   });
 
+  test("generate takes the three uses of a website's background and refuses anything else", async () => {
+    const generate = (siteBackground) => alice.c.post("/api/generate", { description: "bakery", variants: 1, quick: true, siteBackground });
+    for (const use of ["all", "first", "none"]) assert.equal((await generate(use)).status, 200, use);
+    for (const use of ["photo", "", 1, null, ["all"]]) assert.equal((await generate(use)).status, 400, JSON.stringify(use));
+  });
+
   test("create, read, rename, star/unstar, delete", async () => {
     const spec = await sampleSpec(alice.c);
     const created = await alice.c.post("/api/cards", { name: "Main", spec });
@@ -323,6 +329,30 @@ describe("sharing, holder and gallery", () => {
     assert.equal((await client().get("/api/holder")).status, 401);
   });
 
+  test("the remembered website background is the owner's alone", async () => {
+    const { palette, background } = card.spec, siteLook = { palette, background: { ...background, effect: "mesh", colors: ["#aabbcc"] } };
+    const mine = (await alice.c.post("/api/cards", { name: "With a way back", spec: { ...card.spec, siteLook } })).json.data;
+    assert.deepEqual((await alice.c.get(`/api/cards/${mine.id}`)).json.data.spec.siteLook, siteLook);
+    assert.equal((await alice.c.patch(`/api/cards/${mine.id}`, { spec: { ...mine.spec, siteLook: { palette: { background: "red" }, background: {} } } })).status, 400);
+
+    const shared = (await client().get(`/api/share/${mine.slug}`)).json.data.card;
+    assert.equal("siteLook" in shared.spec, false);
+    assert.deepEqual(shared.spec.background, mine.spec.background);
+    assert.ok(!(await (await fetch(`${BASE}/c/${mine.slug}`)).text()).includes("siteLook"));
+    for (const kept of [await bob.c.post("/api/holder", { slug: mine.slug }), await bob.c.post("/api/holder", { cardId: mine.id }), await bob.c.patch(`/api/holder/${mine.id}`, { note: "met at the fair" })]) {
+      assert.equal(kept.json.data.card.id, mine.id);
+      assert.equal("siteLook" in kept.json.data.card.spec, false);
+    }
+    assert.ok(!JSON.stringify((await client().get("/api/gallery")).json).includes("siteLook"));
+    assert.ok(!JSON.stringify((await bob.c.get("/api/holder")).json).includes("siteLook"));
+    const pub = await alice.c.post("/api/gallery", { cardId: mine.id, name: "No way back" });
+    created(pub);
+    assert.equal("siteLook" in pub.json.data.spec, false);
+    // Looking at it changed nothing for the owner.
+    assert.deepEqual((await alice.c.get(`/api/cards/${mine.id}`)).json.data.spec.siteLook, siteLook);
+    for (const [who, path] of [[bob, `/api/holder/${mine.id}`], [alice, `/api/gallery/${pub.json.data.id}`], [alice, `/api/cards/${mine.id}`]]) assert.equal((await who.c.del(path)).status, 200);
+  });
+
   test("gallery: publish strips personal details, only the author can delete", async () => {
     const pub = await alice.c.post("/api/gallery", { cardId: card.id, name: "Clean", tags: ["minimal"] });
     created(pub);
@@ -358,6 +388,28 @@ describe("uploads", () => {
     assert.equal(file.status, 200);
     assert.equal(file.headers.get("content-type"), "image/png");
     assert.equal(file.headers.get("x-content-type-options"), "nosniff");
+  });
+
+  test("an uploaded logo is measured when the card is saved, for every client", async () => {
+    const svg = (w, h) => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="#123456"/></svg>`);
+    const upload = async (w, h) => (await alice.c.post("/api/uploads", form(svg(w, h), "logo.svg", "image/svg+xml"))).json.data.url;
+    const spec = structuredClone(await sampleSpec(alice.c)), save = async (logoUrl, id) => {
+      const next = { ...spec, content: { ...spec.content, logoUrl } };
+      const r = id ? await alice.c.patch(`/api/cards/${id}`, { spec: next }) : await alice.c.post("/api/cards", { name: "Logo", spec: next });
+      created(r);
+      spec.content.logoMark = r.json.data.spec.content.logoMark;
+      return r.json.data;
+    };
+    const wide = await upload(400, 100), card = await save(wide);
+    assert.equal(spec.content.logoMark.url, wide);
+    assert.ok(Math.abs(spec.content.logoMark.ratio - 4) < 0.2);
+    const tall = await upload(100, 200);
+    await save(tall, card.id);
+    assert.equal(spec.content.logoMark.url, tall);
+    // A picture that is not there must not stop the card from being saved.
+    await save("/api/files/doesnotexist", card.id);
+    assert.equal(spec.content.logoMark, undefined);
+    created(await alice.c.del(`/api/cards/${card.id}`));
   });
 
   test("non-images are rejected even with an image name", async () => {
@@ -484,6 +536,18 @@ describe("uploads", () => {
     assert.doesNotMatch(await (await fetch(BASE + r.json.data.url)).text(), /x\.example/);
   });
 
+  test("uploads and saves have a limit that a normal editing session never reaches", async () => {
+    const u = await newUser("Busy Bee");
+    const statuses = [];
+    for (let i = 0; i < 61; i++) statuses.push((await u.c.post("/api/uploads", form(PNG, "a.png", "image/png"))).status);
+    assert.deepEqual([statuses.indexOf(429), statuses.filter((s) => s === 201).length], [60, 60]);
+    const card = (await u.c.post("/api/cards", { name: "Busy", spec: await sampleSpec(alice.c) })).json.data;
+    // Five minutes of dragging a slider without a pause.
+    let last;
+    for (let i = 0; i < 460; i++) last = await u.c.patch(`/api/cards/${card.id}`, { name: `Busy ${i}` });
+    assert.equal(last.status, 200);
+  });
+
   test("files over 4 MB are rejected", async () => {
     const big = Buffer.concat([PNG, Buffer.alloc(4 * 1024 * 1024 + 10)]);
     const r = await alice.c.post("/api/uploads", form(big, "big.png", "image/png"));
@@ -590,6 +654,18 @@ describe("security", () => {
     }
   });
 
+  test("a website that can't be read is explained in plain words, on both ways to it", async () => {
+    const website = "http://127.0.0.1/";
+    const { json } = await alice.c.post("/api/brand", { website });
+    assert.equal(json.error, "website_unreadable");
+    const made = await alice.c.post("/api/generate", { mode: "standard", website, description: "small bakery", content: { name: "Ada Baker" }, quick: true });
+    for (const said of [json.message, made.json.data.warnings[0]]) {
+      assert.match(said, /^We couldn\u2019t read that website this time\./);
+      assert.doesNotMatch(said, /private|Refusing|fetch/);
+    }
+    assert.match(readFileSync(process.env.SERVER_LOG, "utf8"), /Website 127\.0\.0\.1 could not be read: Refusing to fetch a private address/);
+  });
+
   test("website analyser needs sign-in", async () => {
     assert.equal((await client().post("/api/brand", { website: "https://example.com" })).status, 401);
   });
@@ -633,11 +709,12 @@ describe("reading a website", () => {
 
   test("a page or stylesheet full of beginnings without an end is read at once", async () => {
     const { extractContext } = await import(`${SRC}lib/generator/context.ts`);
-    const { extractBrandTokens, extractLogoCandidates } = await import(`${SRC}lib/generator/brand.ts`);
+    const { readPage, pickColors, extractLogoCandidates } = await import(`${SRC}lib/generator/brand.ts`);
     const url = new URL("https://a.test/");
     const read = (html, css) => {
       const site = extractContext(html, url, css);
-      return [extractBrandTokens(html, css, site), extractLogoCandidates(html, url, site)];
+      const page = readPage(html, [{ css }], site);
+      return [pickColors(page), extractLogoCandidates(html, page, site)];
     };
     read("<p>warm", "a{color:red}");
     const page = ["a", "a.", "1", "<", "<!--", "<title>", "<style>", "<script>", "<script type=", "<svg>", "<noscript>", "<header>", "<nav>", "<a ", "<meta ", "<link ", "<img ", "<br "];
@@ -653,7 +730,7 @@ describe("reading a website", () => {
 
   test("what a normal page says is still found", async () => {
     const { extractContext } = await import(`${SRC}lib/generator/context.ts`);
-    const { extractBrandTokens, extractLogoCandidates } = await import(`${SRC}lib/generator/brand.ts`);
+    const { readPage, pickColors, extractLogoCandidates } = await import(`${SRC}lib/generator/brand.ts`);
     const mark = `<svg class="logo" viewBox="0 0 9 9"><title>Acme</title><path d="M0 0${"h9v9".repeat(60)}"/></svg>`;
     const html = `<head><title>Acme &amp; Sons | Bakery</title><meta name="theme-color" content="constructor"><style>:root{--brand:#0a7d4f}body{background:#fffdf5;font-family:"Lora",serif}</style>
       <script type="application/ld+json">{"logo":{"@type":"ImageObject","url":"/mark.png"}}</script></head>
@@ -662,10 +739,15 @@ describe("reading a website", () => {
     const site = extractContext(html, url, "");
     assert.deepEqual([site.title, site.emails, site.phones, site.fonts, site.scheme], ["Acme & Sons | Bakery", ["hello@acme.co"], ["+44 20 7946 0958"], ["Lora"], "light"]);
     assert.equal(site.text, "Us . Fresh bread. Write to hello@acme.co or call +44 20 7946 0958.");
-    assert.deepEqual(site.socials, [{ platform: "instagram", url: "https://www.instagram.com/acme/" }]);
-    const { primary, background, bodyFont } = extractBrandTokens(html, "", site);
-    assert.deepEqual({ primary, background, bodyFont }, { primary: "#0a7d4f", background: "#fffdf5", bodyFont: "Lora" });
-    assert.deepEqual(extractLogoCandidates(html, url, site), [{ source: "header", svg: mark }, { source: "header", svg: mark }, { source: "schema", url: "https://acme.co/mark.png" }]);
+    assert.deepEqual(site.socials, [{ platform: "instagram", url: "https://www.instagram.com/acme" }]);
+    // The page's own <style> comes with its stylesheets, as fetchSitePage() hands them over.
+    const page = readPage(html, [{ css: html.match(/<style>([^<]*)</)[1] }], site);
+    const { background, bodyFont } = page.tokens;
+    assert.deepEqual({ primary: pickColors(page, [], background).primary, background, bodyFont }, { primary: "#0a7d4f", background: "#fffdf5", bodyFont: "Lora" });
+    const [drawn, schema, ...more] = extractLogoCandidates(html, page, site);
+    assert.deepEqual([drawn.source, drawn.lost], ["header", []]);
+    assert.match(drawn.svg, /^<svg [^<>]*viewBox="0 0 9 9".*<path d="M0 0(h9v9){60}"/i);
+    assert.deepEqual([schema, more], [{ source: "schema", url: "https://acme.co/mark.png" }, []]);
   });
 
   test("a website's logo belongs to no account, since one read serves everybody, and is kept whole", async (t) => {
@@ -693,9 +775,11 @@ describe("reading a website", () => {
     const { profile } = await analyzeBrand("http://logo.test/", "first-reader");
     const { uploads } = JSON.parse(readFileSync(path.join(dir, "db.json"), "utf8"));
     assert.deepEqual(uploads.map((u) => [`/api/files/${u.id}`, u.ownerId]), [[profile.logoUrl, "system"]]);
-    // Without a colour of its own a logo gets one, also behind an <?xml?> line.
-    const plain = (await analyzeBrand("http://logo.test/plain")).profile.logoUrl.split("/").pop();
-    assert.match(readFileSync(path.join(dir, "uploads", `${plain}.svg`), "utf8"), /^(<\?xml version="1\.0"\?>\s*)?<svg [^<>]*fill="#[0-9a-f]{6}"[^<>]*><path d="M0 0(h9v9){40}"\/><\/svg>\s*$/i);
+    // Without a colour of its own a logo is the browser's black, also behind an <?xml?> line. It is known
+    // to be dark, so a card can repaint it where black would not show.
+    const { profile: plain } = await analyzeBrand("http://logo.test/plain");
+    assert.equal(plain.logoTone, "dark");
+    assert.match(readFileSync(path.join(dir, "uploads", `${plain.logoUrl.split("/").pop()}.svg`), "utf8"), /^<svg [^<>]*>(<g>)?<path d="M0 0(h9v9){40}"\/>(<\/g>)?<\/svg>$/);
   });
 });
 

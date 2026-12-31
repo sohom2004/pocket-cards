@@ -163,6 +163,12 @@ export const LAYOUTS = [
   { id: "monogram", label: "Monogram", description: "Oversized initials as artwork, small details alongside." },
   { id: "sidebar", label: "Sidebar", description: "Vertical strip of accent colour on one edge holding logo or socials." },
   { id: "badge", label: "Badge", description: "Avatar or logo in a circle with name beneath — like an ID badge." },
+  { id: "band", label: "Band", description: "Name on a plain field, contact details in a colour band along the bottom." },
+  { id: "frame", label: "Frame", description: "Fine inset border, logo at the top, name in the middle, details along the bottom." },
+  { id: "ledger", label: "Ledger", description: "Name at the top, a full-width rule, then firm and details in two columns." },
+  { id: "headline", label: "Headline", description: "The name very large on two lines, small details underneath." },
+  { id: "figure", label: "Figure", description: "A large drawing on one side, all text on one line of alignment beside it." },
+  { id: "marquee", label: "Marquee", description: "The company name across the whole card, cut by its lower edge." },
 ] as const satisfies readonly LayoutDef[];
 
 /* ------------------------------- Animations --------------------------- */

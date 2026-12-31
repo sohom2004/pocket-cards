@@ -4,11 +4,17 @@
  * Ollama, Anthropic's OpenAI-compat endpoint, etc.
  */
 import { readUpload } from "../server/uploads";
+import { acquire } from "./gate";
+import { modelProfile } from "./models";
+import type { RaceSeat } from "./race";
 
 export interface LlmConfig {
   baseUrl: string;
   apiKey?: string;
   model: string;
+  /** Tried when `model` is slow or fails, in this order (see race.ts). */
+  fallbackModels?: string[];
+  /** `model` accepts images, and the owner wants pictures sent. */
   vision: boolean;
 }
 
@@ -19,7 +25,12 @@ export interface ChatMessage {
 }
 
 /** Big or "reasoning" models can take a while for 3 designs; override with LLM_TIMEOUT_MS. */
-const TIMEOUT_MS = Math.max(10_000, Number(process.env.LLM_TIMEOUT_MS) || 120_000);
+export const TIMEOUT_MS = Math.max(10_000, Number(process.env.LLM_TIMEOUT_MS) || 120_000);
+
+/** How long a model works alone before the next one starts beside it. Longer than a good answer takes, short enough to wait for. */
+export const SWITCH_AFTER_MS = Math.max(100, Number(process.env.LLM_SWITCH_AFTER_MS) || 6000);
+/** The same for whole cards (custom shapes, photos), whose answers are many times longer: 20 s where ideas get 6 s. */
+export const SWITCH_AFTER_MS_CARDS = Math.round((SWITCH_AFTER_MS * 10) / 3);
 
 /** Time limit to share between the calls of one generation. `caller` ends it early when nobody waits for the answer any more. */
 export const llmDeadline = (caller?: AbortSignal): AbortSignal => {
@@ -53,57 +64,56 @@ function endpoint(baseUrl: string): string {
   return /\/chat\/completions$/.test(b) ? b : `${b}/chat/completions`;
 }
 
-/**
- * Free and cheap tiers rate-limit bursts. Requests from all users queue here, at most
- * LLM_CONCURRENCY (default 2) in flight, and a "slow down" (429) or overloaded (5xx) reply is
- * retried with backoff instead of dropping straight to the offline designer.
- */
-const MAX_IN_FLIGHT = Math.max(1, Number(process.env.LLM_CONCURRENCY) || 2);
-const g = globalThis as typeof globalThis & { __pcLlmGate?: { active: number; waiting: Array<() => void> } };
-const gate = (g.__pcLlmGate ??= { active: 0, waiting: [] });
+/** The configured model first, then its stand-ins, each once. */
+export const modelChain = (cfg: LlmConfig): string[] => [...new Set([cfg.model, ...(cfg.fallbackModels ?? [])])];
 
-async function acquire(signal: AbortSignal): Promise<() => void> {
-  if (gate.active >= MAX_IN_FLIGHT) {
-    await new Promise<void>((resolve, reject) => {
-      const go = () => { signal.removeEventListener("abort", stop); resolve(); };
-      const stop = () => { gate.waiting = gate.waiting.filter((w) => w !== go); reject(signal.reason); };
-      gate.waiting.push(go);
-      signal.addEventListener("abort", stop, { once: true });
-    });
-  }
-  gate.active++;
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    gate.active--;
-    gate.waiting.shift()?.();
-  };
+/** `cfg` for one model of the chain, with the others as its stand-ins. Pictures go to models known to see them, and to LLM_MODEL unless it is known not to. */
+export function configFor(cfg: LlmConfig, model: string): LlmConfig {
+  return { ...cfg, model, fallbackModels: modelChain(cfg).filter((m) => m !== model), vision: cfg.vision && (modelProfile(cfg.baseUrl, model).vision ?? model === cfg.model) };
 }
 
-const RETRYABLE = new Set([429, 500, 502, 503, 504]);
+/** Requests in flight at once, over all users. A chain needs room for its spare requests. */
+const maxInFlight = (cfg: LlmConfig) => Math.max(1, Math.floor(Number(process.env.LLM_CONCURRENCY)) || (modelChain(cfg).length > 1 ? 6 : 2));
+
+/** 529: overloaded, as some hosts say it. */
+const RETRYABLE = new Set([429, 500, 502, 503, 504, 529]);
 const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
     const t = setTimeout(resolve, ms);
     signal.addEventListener("abort", () => { clearTimeout(t); reject(signal.reason); }, { once: true });
   });
 
-/** POST with queueing and up to 3 retries on rate limits / overload. */
-async function postWithRetry(cfg: LlmConfig, body: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
+interface Reply {
+  status: number;
+  /** Body of a successful reply. */
+  text: string;
+  retryAfter: number;
+}
+
+/** One request, holding a slot until its answer is read. */
+async function send(cfg: LlmConfig, body: Record<string, unknown>, seat: RaceSeat): Promise<Reply> {
+  const release = await acquire(seat.signal, maxInFlight(cfg), { spare: seat.spare, blocked: seat.onBlocked });
+  try {
+    seat.onSend();
+    const res = await post(cfg, body, seat.signal);
+    const retryAfter = Number(res.headers.get("retry-after"));
+    if (res.ok) return { status: res.status, text: await res.text(), retryAfter };
+    await res.body?.cancel().catch(() => {});
+    return { status: res.status, text: "", retryAfter };
+  } finally {
+    seat.onDone();
+    release();
+  }
+}
+
+/** Up to 3 retries on rate limits / overload, but only while there is no other model to try. */
+async function sendWithRetry(cfg: LlmConfig, body: Record<string, unknown>, seat: RaceSeat): Promise<Reply> {
   const backoff = [2000, 5000, 10000];
   for (let attempt = 0; ; attempt++) {
-    const release = await acquire(signal);
-    let res: Response;
-    try {
-      res = await post(cfg, body, signal);
-    } finally {
-      release();
-    }
-    if (!RETRYABLE.has(res.status) || attempt >= backoff.length) return res;
-    await res.body?.cancel().catch(() => {});
-    const after = Number(res.headers.get("retry-after"));
-    const wait = Number.isFinite(after) && after > 0 ? Math.min(after * 1000, 20_000) : backoff[attempt];
-    await sleep(wait + Math.random() * 500, signal);
+    const reply = await send(cfg, body, seat);
+    if (!RETRYABLE.has(reply.status) || attempt >= backoff.length || seat.canSwitch()) return reply;
+    const wait = reply.retryAfter > 0 ? Math.min(reply.retryAfter * 1000, 20_000) : backoff[attempt];
+    await sleep(wait + Math.random() * 500, seat.signal);
   }
 }
 
@@ -117,38 +127,30 @@ async function post(cfg: LlmConfig, body: Record<string, unknown>, signal: Abort
   return fetch(endpoint(cfg.baseUrl), { method: "POST", headers, body: JSON.stringify(body), signal });
 }
 
-/** One chat completion → assistant text. Tries JSON mode first, falls back without it on 400/422. */
-export async function chat(cfg: LlmConfig, messages: ChatMessage[], opts: { json?: boolean; temperature?: number; maxTokens?: number; signal?: AbortSignal } = {}): Promise<string> {
-  const signal = opts.signal ?? llmDeadline();
-  const base: Record<string, unknown> = {
-    model: cfg.model,
-    messages,
-    temperature: opts.temperature ?? 0.8,
-    max_tokens: opts.maxTokens ?? 4000,
-  };
-  let res: Response;
+/** One chat completion → assistant text. Asks for JSON mode and little thinking, and drops those requests on 400/422. */
+export async function chat(cfg: LlmConfig, messages: ChatMessage[], opts: { temperature?: number; maxTokens: number; seat: RaceSeat }): Promise<string> {
+  const { extras, thinkingTokens = 0 } = modelProfile(cfg.baseUrl, cfg.model);
+  const plain: Record<string, unknown> = { model: cfg.model, messages, temperature: opts.temperature ?? 0.8, max_tokens: opts.maxTokens + thinkingTokens };
+  // JSON mode goes first: answers parse without it, while unlimited thinking can use up the time.
+  const bodies = [{ ...plain, ...extras, response_format: { type: "json_object" } }, ...(extras ? [{ ...plain, ...extras }] : []), plain];
+  let reply: Reply;
   try {
-    res = await postWithRetry(cfg, opts.json ? { ...base, response_format: { type: "json_object" } } : base, signal);
-    if (opts.json && (res.status === 400 || res.status === 422)) {
-      await res.body?.cancel().catch(() => {});
-      res = await postWithRetry(cfg, base, signal);
-    }
+    let i = 0;
+    do reply = await sendWithRetry(cfg, bodies[i], opts.seat);
+    while ((reply.status === 400 || reply.status === 422) && ++i < bodies.length);
   } catch (e) {
+    if (e instanceof LlmError) throw e;
     const name = (e as Error)?.name;
-    throw new LlmError(
-      name === "TimeoutError" || name === "AbortError"
-        ? `LLM request timed out after ${Math.round(TIMEOUT_MS / 1000)}s — this model is too slow for card generation; try a faster one`
-        : "LLM endpoint unreachable",
-    );
+    throw new LlmError(name === "TimeoutError" || name === "AbortError" ? "LLM request was ended early" : "LLM endpoint unreachable");
   }
-  if (!res.ok) {
-    await res.body?.cancel().catch(() => {});
-    const hint = res.status === 401 || res.status === 403 ? " (check the API key)" : res.status === 404 ? " (check base URL / model)" : res.status === 429 ? " (rate limited)" : "";
-    throw new LlmError(`LLM responded ${res.status}${hint}`, res.status);
+  const { status } = reply;
+  if (status < 200 || status > 299) {
+    const hint = status === 401 || status === 403 ? " (check the API key)" : status === 404 || status === 410 ? " (check base URL / model)" : status === 429 ? " (rate limited)" : "";
+    throw new LlmError(`LLM responded ${status}${hint}`, status);
   }
   let data: unknown;
   try {
-    data = await res.json();
+    data = JSON.parse(reply.text);
   } catch {
     throw new LlmError("LLM returned a non-JSON response");
   }
@@ -157,11 +159,10 @@ export async function chat(cfg: LlmConfig, messages: ChatMessage[], opts: { json
   if ((content === null || content === "" || content === undefined) && choice?.finish_reason === "length") {
     throw new LlmError("LLM used its whole token budget thinking and returned no answer — try a faster or non-reasoning model");
   }
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content.map((p) => (typeof p === "string" ? p : typeof p?.text === "string" ? p.text : "")).join("");
-  }
-  throw new LlmError("LLM returned an empty message");
+  const answer = Array.isArray(content) ? content.map((p) => (typeof p === "string" ? p : typeof p?.text === "string" ? p.text : "")).join("") : content;
+  // The last model gets its repair round for a blank answer; before that, switching is quicker.
+  if (typeof answer !== "string" || (!answer.trim() && opts.seat.canSwitch())) throw new LlmError("LLM returned an empty message");
+  return answer;
 }
 
 /** Tolerant JSON extraction: strips ``` fences / prose and parses the outermost {...}. */

@@ -1,6 +1,16 @@
+/**
+ * The still background effects of a card, drawn in layers under its text.
+ *
+ * Contents (line):
+ *    27  L, Noise: one layer, film grain
+ *    55  MESH: places of the soft colour spots
+ *    58  Texture: a website's pattern over its gradient
+ *    79  EffectLayers: one case per effect
+ */
 import type { CSSProperties, ReactNode } from "react";
 import type { CardSpec } from "@/lib/types";
 import { hexToRgb, isDark, mix, rgba } from "@/lib/client/color";
+import { washPaint } from "./PhotoShade";
 import { contourPaths, marbleVeins } from "./contours";
 import { seeded, type CardGeometry } from "./shape";
 
@@ -10,6 +20,8 @@ interface FxProps {
   uid: string;
   /** Where the logo / monogram sits, in % of the card — used by "halo". */
   anchor: { x: number; y: number };
+  /** CSS mask that is transparent behind the text, for patterns that must not cross it. */
+  textMask?: string;
 }
 
 const L = ({ className = "", style, children }: { className?: string; style?: CSSProperties; children?: ReactNode }) => (
@@ -39,7 +51,32 @@ function Noise({
 
 const mm = (v: number) => `calc(var(--mm) * ${v})`;
 
-export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
+/** Blob centres and sizes for a mesh of up to five colours: colour gathers at the edges, away from the middle. */
+const MESH: Array<[number, number, number, number]> = [[88, 10, 62, 84], [12, 4, 58, 72], [94, 94, 60, 80], [6, 98, 56, 70], [58, 46, 44, 58]];
+
+/** A website's pattern over its own gradient: fine lines in the text colour that never cross the text. */
+function Texture({ kind, id, geo, ink, dark, clear }: { kind: NonNullable<CardSpec["background"]["texture"]>; id: string; geo: CardGeometry; ink: string; dark: boolean; clear: CSSProperties }) {
+  if (kind === "grain") return <Noise id={id} geo={geo} freq={1.1} color={dark ? "#ffffff" : "#000000"} opacity={dark ? 0.1 : 0.05} blend={dark ? "soft-light" : "multiply"} gain={1.6} bias={-0.45} />;
+  const line = rgba(ink, dark ? 0.12 : 0.09);
+  const { W, H } = geo;
+  if (kind === "waves") {
+    const rows = Array.from({ length: 7 }, (_, i) => { const y = H * (0.1 + i * 0.14); return `M0 ${y}C${W * 0.3} ${y - H * 0.12} ${W * 0.6} ${y + H * 0.12} ${W} ${y - H * 0.03}`; });
+    return (
+      <svg className="pc-layer" width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" fill="none" stroke={line} strokeWidth={2} style={clear} aria-hidden>
+        <path d={rows.join("")} />
+      </svg>
+    );
+  }
+  const rule = (turn: string) => `linear-gradient(${turn}${line} ${mm(0.12)}, transparent ${mm(0.12)})`;
+  const step = kind === "dots" ? 2.4 : 6;
+  return (
+    <L style={clear}>
+      <L style={{ backgroundImage: kind === "dots" ? `radial-gradient(circle, ${rgba(ink, 0.2)} ${mm(0.2)}, transparent ${mm(0.26)})` : kind === "lines" ? rule("90deg, ") : `${rule("")}, ${rule("90deg, ")}`, backgroundSize: `${mm(step)} ${mm(step)}` }} />
+    </L>
+  );
+}
+
+export function EffectLayers({ spec, geo, uid, anchor, textMask }: FxProps) {
   const p = spec.palette;
   const k = Math.max(0, Math.min(1, spec.background.intensity ?? 0.6));
   const dark = isDark(p.background);
@@ -50,6 +87,14 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
   const { W, H } = geo;
   const fid = `${uid}-n`;
 
+  // Colours of its own (a website's backdrop, a tuned gradient) replace the palette in gradients.
+  // When the list is set at all, even empty, line patterns also clear the text.
+  const own = (spec.background.colors ?? []).filter(Boolean).slice(0, 5);
+  // Beside a colour panel the mesh gathers in the part of the card that is still visible.
+  const meshX = (x: number) => (spec.layout === "split" && !geo.portrait ? 38 + x * 0.62 : x);
+  const lineTone = own[0] && own[0] !== p.background ? own[0] : p.accent;
+  const clear: CSSProperties = spec.background.colors && textMask ? { maskImage: textMask, WebkitMaskImage: textMask, maskSize: "100% 100%", WebkitMaskSize: "100% 100%" } : {};
+
   let layers: ReactNode = null;
 
   switch (spec.background.effect) {
@@ -58,11 +103,18 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
       break;
 
     case "soft-gradient":
-      layers = <L style={{ background: `linear-gradient(135deg, ${p.background} 0%, ${mix(p.background, p.surface, 0.4 + k * 0.6)} 100%)` }} />;
+      layers = own.length ? (
+        <L style={{ background: `linear-gradient(${spec.background.angle ?? 135}deg, ${(own.length > 1 ? own : [p.background, own[0]]).join(", ")})` }} />
+      ) : <L style={{ background: `linear-gradient(135deg, ${p.background} 0%, ${mix(p.background, p.surface, 0.4 + k * 0.6)} 100%)` }} />;
       break;
 
     case "mesh":
-      layers = (
+      layers = own.length ? (
+        <>
+          <L style={{ background: p.background }} />
+          <L style={{ opacity: 0.4 + k * 0.6, inset: "-8%", filter: `blur(${mm(3)})`, background: own.map((c, i) => `radial-gradient(${MESH[i][2]}% ${MESH[i][3]}% at ${meshX(MESH[i][0])}% ${MESH[i][1]}%, ${rgba(c, 0.95)}, ${rgba(c, 0.5)} 45%, transparent 100%)`).join(", ") }} />
+        </>
+      ) : (
         <>
           <L style={{ background: base }} />
           <L
@@ -81,7 +133,7 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
       layers = (
         <>
           <L style={{ background: base }} />
-          <L style={{ opacity: 0.25 + k * 0.6 }}>
+          <L style={{ opacity: 0.25 + k * 0.6, ...(own.length ? { "--c-accent": own[0], "--c-accent2": own[1] ?? own[0] } : {}) } as CSSProperties}>
             <div className="pc-fx-aurora-a" />
             <div className="pc-fx-aurora-b" />
           </L>
@@ -124,7 +176,13 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
       break;
 
     case "grain":
-      layers = (
+      layers = own.length ? (
+        // Fine tooth, felt more than seen.
+        <>
+          <L style={{ background: own[0] }} />
+          <Noise id={fid} geo={geo} freq={1.1} octaves={2} color={dark ? "#ffffff" : mix(p.ink, own[0], 0.4)} opacity={dark ? 0.05 + k * 0.1 : 0.02 + k * 0.03} blend={dark ? "soft-light" : "multiply"} gain={1.6} bias={dark ? -0.42 : -0.5} />
+        </>
+      ) : (
         <>
           <L style={{ background: `linear-gradient(150deg, ${p.surface} 0%, ${p.background} 60%, ${mix(p.background, accent2, 0.25)} 100%)` }} />
           <Noise id={fid} geo={geo} freq={dark ? 0.42 : 0.62} octaves={3} color={dark ? lightInk : mix(p.ink, p.background, 0.25)} opacity={dark ? 0.18 + k * 0.4 : 0.07 + k * 0.15} blend={dark ? "soft-light" : "multiply"} gain={1.6} bias={dark ? -0.42 : -0.5} />
@@ -133,7 +191,10 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
       break;
 
     case "paper":
-      layers = (
+      layers = own.length ? (
+        // Smooth cotton stock: a breath of light across the sheet. Drawn fibres read as digital noise at card size.
+        <L style={{ background: `linear-gradient(160deg, ${mix(own[0], "#ffffff", dark ? 0.03 : 0.22)} 0%, ${own[0]} 100%)` }} />
+      ) : (
         <>
           <L style={{ background: `linear-gradient(160deg, ${mix(p.background, "#ffffff", dark ? 0.03 : 0.25)} 0%, ${p.background} 100%)` }} />
           <Noise id={fid} geo={geo} freq="0.02 0.16" octaves={4} color={dark ? "#ffffff" : "#5a4a36"} opacity={dark ? 0.1 + k * 0.28 : 0.06 + k * 0.14} blend={dark ? "soft-light" : "multiply"} gain={1.5} bias={-0.5} />
@@ -175,13 +236,18 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
     case "marble": {
       const veins = marbleVeins(`${spec.content.name}:${p.background}`, W, H);
       // light stone takes darker seams, dark stone takes pale ones
-      const veinTone = dark ? mix(p.muted, p.ink, 0.5) : mix(p.muted, p.background, 0.18);
+      // On new cards the veins are drawn clearly and the clouds held back: faint, both only look like smudges.
+      const clean = own.length > 0;
+      // A vein runs on under the text, only paler: cut off there, what is left of it is a stain.
+      const under = "linear-gradient(rgba(0,0,0,0.3), rgba(0,0,0,0.3))";
+      const veil: CSSProperties = clean && textMask ? { ...clear, maskImage: `${textMask}, ${under}`, WebkitMaskImage: `${textMask}, ${under}` } : clear;
+      const veinTone = clean ? mix(p.muted, p.background, dark ? 0.25 : 0.05) : dark ? mix(p.muted, p.ink, 0.5) : mix(p.muted, p.background, 0.18);
       const cloud = dark ? mix(p.surface, "#ffffff", 0.08) : mix(p.surface, p.muted, 0.22);
       const [cr, cg, cb] = hexToRgb(cloud).map((v) => (v / 255).toFixed(3));
       layers = (
         <>
           <L style={{ background: `linear-gradient(135deg, ${mix(p.background, p.surface, 0.45)}, ${p.background} 55%, ${mix(p.background, p.surface, 0.25)})` }} />
-          <svg className="pc-layer" width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden>
+          <svg className="pc-layer" width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" style={veil} aria-hidden>
             <defs>
               {/* broad tonal clouds inside the stone */}
               <filter id={`${fid}2`} x="0" y="0" width="100%" height="100%" colorInterpolationFilters="sRGB">
@@ -200,10 +266,10 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
                 <feMerge><feMergeNode in="bleed" /><feMergeNode in="bleed" /><feMergeNode in="soft" /></feMerge>
               </filter>
             </defs>
-            <rect width={W} height={H} filter={`url(#${fid}2)`} opacity={0.35 + k * 0.5} />
-            <g filter={`url(#${fid})`} fill="none" strokeLinecap="round" strokeLinejoin="round" opacity={0.4 + k * 0.5}>
+            <rect width={W} height={H} filter={`url(#${fid}2)`} opacity={clean ? 0.3 : 0.35 + k * 0.5} />
+            <g filter={`url(#${fid})`} fill="none" strokeLinecap="round" strokeLinejoin="round" opacity={clean ? 1 : 0.4 + k * 0.5}>
               {veins.map((v, i) => (
-                <path key={i} d={v.d} stroke={v.accent ? mix(veinTone, p.accent, 0.45) : veinTone} strokeWidth={v.w} strokeOpacity={v.o} />
+                <path key={i} d={v.d} stroke={v.accent ? mix(veinTone, p.accent, 0.45) : veinTone} strokeWidth={clean ? v.w * 1.35 : v.w} strokeOpacity={clean ? Math.min(1, v.o * 1.3) : v.o} />
               ))}
             </g>
           </svg>
@@ -218,7 +284,7 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
       layers = (
         <>
           <L style={{ background: base }} />
-          <svg className="pc-layer" width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" fill="none" stroke={p.accent} strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.3 + k * 0.5 }} aria-hidden>
+          <svg className="pc-layer" width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" fill="none" stroke={lineTone} strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.3 + k * 0.5, ...clear }} aria-hidden>
             <path d={lines.minor} strokeWidth={1.5} strokeOpacity={0.62} />
             <path d={lines.major} strokeWidth={2.4} />
           </svg>
@@ -230,19 +296,19 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
     }
 
     case "grid": {
-      const line = rgba(p.accent, 0.1 + k * 0.22);
-      const major = rgba(p.accent, 0.16 + k * 0.3);
+      const line = rgba(lineTone, 0.1 + k * 0.22);
+      const major = rgba(lineTone, 0.16 + k * 0.3);
       layers = (
         <>
           <L style={{ background: base }} />
-          <L
+          <L style={clear}><L
             style={{
               backgroundImage: `linear-gradient(${major} ${mm(0.12)}, transparent ${mm(0.12)}), linear-gradient(90deg, ${major} ${mm(0.12)}, transparent ${mm(0.12)}), linear-gradient(${line} ${mm(0.08)}, transparent ${mm(0.08)}), linear-gradient(90deg, ${line} ${mm(0.08)}, transparent ${mm(0.08)})`,
               backgroundSize: `${mm(10)} ${mm(10)}, ${mm(10)} ${mm(10)}, ${mm(2)} ${mm(2)}, ${mm(2)} ${mm(2)}`,
               maskImage: "radial-gradient(120% 120% at 80% 20%, #000 30%, transparent 95%)",
               WebkitMaskImage: "radial-gradient(120% 120% at 80% 20%, #000 30%, transparent 95%)",
             }}
-          />
+          /></L>
         </>
       );
       break;
@@ -252,14 +318,14 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
       layers = (
         <>
           <L style={{ background: base }} />
-          <L
+          <L style={clear}><L
             style={{
-              backgroundImage: `radial-gradient(circle, ${rgba(p.accent, 0.35 + k * 0.55)} ${mm(0.34)}, transparent ${mm(0.4)})`,
+              backgroundImage: `radial-gradient(circle, ${rgba(lineTone, 0.35 + k * 0.55)} ${mm(0.34)}, transparent ${mm(0.4)})`,
               backgroundSize: `${mm(1.7)} ${mm(1.7)}`,
               maskImage: "linear-gradient(115deg, transparent 20%, #000 100%)",
               WebkitMaskImage: "linear-gradient(115deg, transparent 20%, #000 100%)",
             }}
-          />
+          /></L>
         </>
       );
       break;
@@ -277,11 +343,11 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
       layers = (
         <>
           <L style={{ background: base }} />
-          <svg className="pc-layer" width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" style={{ opacity: 0.3 + k * 0.6 }} aria-hidden>
+          <svg className="pc-layer" width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" style={{ opacity: 0.3 + k * 0.6, ...clear }} aria-hidden>
             {paths.map((d, i) => (
               <g key={i} className="pc-fx-wave" style={{ transformBox: "view-box" } as CSSProperties}>
-                <path d={d} fill="none" stroke={i % 2 ? accent2 : p.accent} strokeWidth={2.2} strokeOpacity={0.35 + i * 0.12} />
-                <path d={`${d} V${H} H0 Z`} fill={i % 2 ? accent2 : p.accent} fillOpacity={0.05} />
+                <path d={d} fill="none" stroke={i % 2 ? accent2 : lineTone} strokeWidth={2.2} strokeOpacity={0.35 + i * 0.12} />
+                <path d={`${d} V${H} H0 Z`} fill={i % 2 ? accent2 : lineTone} fillOpacity={0.05} />
               </g>
             ))}
           </svg>
@@ -316,7 +382,7 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
       layers = (
         <>
           <L style={{ background: base }} />
-          <svg className="pc-layer" width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="xMidYMid slice" style={{ opacity: 0.3 + k * 0.6 }} aria-hidden>
+          <svg className="pc-layer" width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="xMidYMid slice" style={{ opacity: 0.3 + k * 0.6, ...clear }} aria-hidden>
             <g fill="none" stroke={accent2} strokeWidth={3} strokeLinejoin="round" strokeLinecap="round" opacity={0.75}>
               {traces.map((d, i) => <path key={i} d={d} />)}
             </g>
@@ -374,7 +440,7 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
         <>
           <L style={{ background: base }} />
           {spec.background.imageUrl ? <L style={{ backgroundImage: `url("${spec.background.imageUrl}")`, backgroundSize: "cover", backgroundPosition: "center" }} /> : <L style={{ background: `radial-gradient(70% 90% at 75% 20%, ${rgba(p.accent, 0.35)}, transparent 70%)` }} />}
-          <L style={{ background: `linear-gradient(180deg, ${rgba(p.background, 0.72 - k * 0.4)} 0%, ${rgba(p.background, 0.86 - k * 0.3)} 100%)` }} />
+          <L style={{ background: washPaint(spec) }} />
         </>
       );
       break;
@@ -561,6 +627,9 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
       layers = <L style={{ background: base }} />;
   }
 
+  const { texture, effect } = spec.background;
+  const over = texture && (effect === "soft-gradient" || effect === "mesh") ? <Texture kind={texture} id={`${uid}-t`} geo={geo} ink={p.ink} dark={dark} clear={clear} /> : null;
+
   const overlay =
     spec.background.effect !== "image" && spec.background.imageUrl && (spec.background.imageOpacity ?? 0) > 0 ? (
       <L style={{ backgroundImage: `url("${spec.background.imageUrl}")`, backgroundSize: "cover", backgroundPosition: "center", opacity: spec.background.imageOpacity, mixBlendMode: dark ? "screen" : "multiply" }} />
@@ -569,6 +638,7 @@ export function EffectLayers({ spec, geo, uid, anchor }: FxProps) {
   return (
     <>
       {layers}
+      {over}
       {overlay}
     </>
   );

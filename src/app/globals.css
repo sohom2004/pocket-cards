@@ -448,8 +448,8 @@ button.chip:hover { background: rgba(255, 255, 255, 0.09); color: var(--text-1);
 /* Foil lettering keeps the ink as its base metal, so it stays legible on any background;
    the accents only tint it and the highlight travels with the tilt. */
 .pc-finish-foil .pc-foil {
-  --foil-a: color-mix(in srgb, var(--c-accent) 55%, var(--c-ink));
-  --foil-b: color-mix(in srgb, var(--c-accent2) 30%, var(--c-ink));
+  --foil-a: color-mix(in srgb, var(--foil-accent, var(--c-accent)) 55%, var(--c-ink));
+  --foil-b: color-mix(in srgb, var(--foil-accent2, var(--c-accent2)) 30%, var(--c-ink));
   --foil-hi: color-mix(in srgb, var(--c-ink) 55%, #fffaf0);
   background: linear-gradient(calc(100deg + var(--pc-px, 50) * 0.6deg), var(--foil-b) 0%, var(--foil-a) 28%, var(--foil-hi) calc(30% + var(--pc-px, 50) * 0.4%), var(--foil-a) 64%, var(--foil-b) 100%);
   -webkit-background-clip: text;
@@ -533,7 +533,7 @@ button.chip:hover { background: rgba(255, 255, 255, 0.09); color: var(--text-1);
 @keyframes pc-bokeh { from { transform: translate(0, 0) scale(1); } to { transform: translate(calc(var(--mm) * 5), calc(var(--mm) * -3)) scale(1.12); } }
 
 /* on light stock a pale highlight would wash the lettering out, so the glint stays close to the ink */
-.pc-light.pc-finish-foil .pc-foil { --foil-hi: color-mix(in srgb, var(--c-ink) 72%, var(--c-accent)); --foil-a: color-mix(in srgb, var(--c-accent) 40%, var(--c-ink)); }
+.pc-light.pc-finish-foil .pc-foil { --foil-hi: color-mix(in srgb, var(--c-ink) 72%, var(--foil-accent, var(--c-accent))); --foil-a: color-mix(in srgb, var(--foil-accent, var(--c-accent)) 40%, var(--c-ink)); }
 
 /* Light stock: screen / soft-light / dodge layers vanish on a pale card, so the same
    iridescence is laid down as a tint (multiply) instead of as added light. */

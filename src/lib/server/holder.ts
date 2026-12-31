@@ -1,7 +1,7 @@
 import { HOLDER_SLOT_SIZE, type HeldCard, type PublicUser } from "../types";
 import { mutate, nowIso, readDb } from "./db";
 import { badRequest, conflict, notFound } from "./http";
-import { holderEntries } from "./queries";
+import { forOthers, holderEntries } from "./queries";
 import { toPublicUser } from "./users";
 
 export const capacityOf = (u: { holders: number }) => Math.max(1, u.holders) * HOLDER_SLOT_SIZE;
@@ -38,7 +38,7 @@ export async function addToHolder(
       entries.push(entry);
     }
     const owner = db.users.find((x) => x.id === card.ownerId);
-    return { ...entry, card, owner: { name: owner?.name ?? "Unknown", handle: owner?.handle ?? "unknown" } };
+    return { ...entry, card: forOthers(card), owner: { name: owner?.name ?? "Unknown", handle: owner?.handle ?? "unknown" } };
   });
 }
 
@@ -50,7 +50,7 @@ export async function updateHolderNote(userId: string, cardId: string, note: str
     if (note) entry.note = note;
     else delete entry.note;
     const owner = db.users.find((x) => x.id === card.ownerId);
-    return { ...entry, card, owner: { name: owner?.name ?? "Unknown", handle: owner?.handle ?? "unknown" } };
+    return { ...entry, card: forOthers(card), owner: { name: owner?.name ?? "Unknown", handle: owner?.handle ?? "unknown" } };
   });
 }
 

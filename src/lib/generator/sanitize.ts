@@ -9,9 +9,9 @@
  *
  * Contents (line):
  *      19  Allowed elements, attributes and values
- *     205  What a drawing costs a browser
- *     380  sanitizeSvg
- *     476  looksMalicious, validatePath
+ *     206  What a drawing costs a browser
+ *     383  sanitizeSvg
+ *     481  looksMalicious, validatePath
  */
 
 import { ACROSS, diagonal, DOWN, PLAIN_NUMBER, readBox, readDashes, readPath, readPoints, readTransform, SHAPE, STRETCHED, toNumber, type Box } from "./svg-numbers";
@@ -23,7 +23,7 @@ const ALLOWED_ELEMENTS = new Set([
 ]);
 
 /** Canonical (case-correct) attribute names, keyed by lowercase. */
-const ALLOWED_ATTRS: Record<string, string> = Object.fromEntries(
+const ALLOWED_ATTRS = new Map<string, string>(
   [
     "id", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry", "fx", "fy", "fr",
     "width", "height", "d", "points", "pathLength", "transform", "viewBox", "preserveAspectRatio",
@@ -38,12 +38,12 @@ const ALLOWED_ATTRS: Record<string, string> = Object.fromEntries(
     "text-anchor", "dominant-baseline", "alignment-baseline", "baseline-shift",
     "dx", "dy", "rotate", "textLength", "lengthAdjust",
     "href", "xlink:href", "style",
-  ].map((a) => [a.toLowerCase(), a]),
+  ].map((a): [string, string] => [a.toLowerCase(), a]),
 );
 
 /** CSS properties permitted inside a style attribute. */
 const ALLOWED_STYLE_PROPS = new Set(
-  Object.values(ALLOWED_ATTRS).filter(
+  [...ALLOWED_ATTRS.values()].filter(
     (a) => /-/.test(a) || ["fill", "stroke", "opacity", "mask", "visibility", "display"].includes(a),
   ),
 );
@@ -61,7 +61,8 @@ export function decodeEntities(s: string): string {
       return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : "";
     }
     const named: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", colon: ":", tab: "\t", newline: "\n" };
-    return named[e.toLowerCase()] ?? m;
+    const name = e.toLowerCase();
+    return Object.hasOwn(named, name) ? named[name] : m;
   });
 }
 
@@ -78,8 +79,8 @@ function safeValue(name: string, raw: string): string | null {
   if (/(javascript|vbscript|livescript|data):|expression\(|@import|behaviou?r:|-moz-binding|\\/.test(q)) return null;
   if (/[<>]/.test(v)) return null;
   // url() allowed only to local fragments.
-  if (q.replace(/url\((["']?)#[\w-]+\1\)/g, "").includes("url(")) return null; // also one that is never closed
   if (/(image|src|image-set|cross-fade|element|paint)\(/.test(q)) return null;
+  if (q.replace(/url\((["']?)#[\w-]+\1\)/g, "").includes("url(")) return null; // also one that is never closed
   if (name === "href" || name === "xlink:href") return /^#[\w-]{1,64}$/.test(v.trim()) ? v.trim() : null;
   if (name === "id") return ID_RE.test(v) ? v : null;
   if (name === "style") return safeStyle(v);
@@ -140,7 +141,7 @@ function sanitizeAttrs(name: string, raw: string, box: Box, dashed: boolean | "e
   while ((m = ATTR_RE.exec(raw))) {
     const lname = m[1].toLowerCase();
     if (lname.startsWith("on")) continue;
-    const canonical = ALLOWED_ATTRS[lname];
+    const canonical = ALLOWED_ATTRS.get(lname);
     if (!canonical || seen.has(lname)) continue;
     const value = m[2] ?? m[3] ?? m[4];
     if (value === undefined) continue;
@@ -217,6 +218,8 @@ export interface SanitizeOptions {
   box?: Box;
 }
 
+/** Deeper nesting than any drawing program writes; renderers give up near 256. */
+const MAX_DEPTH = 200;
 /**
  * What a drawing may cost a browser on top of drawing each written element once, in microseconds: repeated
  * parts and dashes. The weights below were measured in Chrome on a desktop computer and are close to the
@@ -387,6 +390,7 @@ export function sanitizeSvg(input: string, opts: SanitizeOptions = {}): string {
   let skipDepth = 0; // >0 while inside a dropped subtree
   let out = "";
   let count = 0;
+  let texts = 0; // open <text> and <tspan>
   let last = 0;
   let written = 0; // the cost of every element once
   const top: Drawn = { own: 0, outline: 0, lines: 0, around: [], length: 0, zoom: 1, relative: false, gradient: false, painted: 0, box: opts.box ?? { ...STRETCHED, stretched: !/<symbol/i.test(src) }, refs: [], inner: [] };
@@ -397,8 +401,7 @@ export function sanitizeSvg(input: string, opts: SanitizeOptions = {}): string {
   const emitText = (t: string) => {
     if (skipDepth > 0 || !t) return;
     // Text only matters inside <text>/<tspan>; elsewhere keep whitespace only.
-    const inText = stack.some((s) => s === "text" || s === "tspan");
-    if (inText) {
+    if (texts) {
       const letters = decodeEntities(t);
       open[open.length - 1].own += letters.length * CHARACTER;
       written += letters.length * CHARACTER;
@@ -424,6 +427,7 @@ export function sanitizeSvg(input: string, opts: SanitizeOptions = {}): string {
       while (stack.length > idx) {
         const n = stack.pop()!;
         open.pop();
+        if (n === "text" || n === "tspan") texts--;
         out += `</${CANONICAL_ELEMENT[n] ?? n}>`;
       }
       continue;
@@ -436,7 +440,7 @@ export function sanitizeSvg(input: string, opts: SanitizeOptions = {}): string {
       continue;
     }
     if (name === "svg") continue; // unwrap outer <svg>, keep children
-    if (!ALLOWED_ELEMENTS.has(name) || count >= maxElements) {
+    if (!ALLOWED_ELEMENTS.has(name) || count >= maxElements || stack.length >= MAX_DEPTH) {
       if (!isSelf) skipDepth = 1;
       continue;
     }
@@ -451,6 +455,7 @@ export function sanitizeSvg(input: string, opts: SanitizeOptions = {}): string {
     if (!isSelf) {
       stack.push(name);
       open.push(node);
+      if (name === "text" || name === "tspan") texts++;
     }
     if (out.length > maxLength) break;
   }

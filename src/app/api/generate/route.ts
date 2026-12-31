@@ -1,4 +1,5 @@
 import { generateCards } from "@/lib/generator";
+import { drawingFor } from "@/lib/generator/svg-pixels";
 import { forbidden, ok, parseJson, route } from "@/lib/server/http";
 import { clientIp, rateLimit } from "@/lib/server/ratelimit";
 import { GenerateRequestSchema } from "@/lib/server/schemas";
@@ -17,6 +18,6 @@ export const POST = route(async (request: Request) => {
   rateLimit(`${bucket}:user:${user.id}`, 40, 60 * 60_000);
   rateLimit(`${bucket}:ip:${clientIp(request)}`, 80, 60 * 60_000);
   if (body.mode === "custom" && !user.premium) throw forbidden("premium_required");
-  const result = await generateCards(body, { premium: user.premium, llm: llmConfig(), signal: request.signal });
+  const result = await drawingFor({ who: user.id }, () => generateCards(body, { premium: user.premium, llm: llmConfig(), signal: request.signal }));
   return ok(result);
 });

@@ -1,33 +1,29 @@
 /**
- * Image uploads: validation by magic bytes, SVG sanitisation, storage in data/uploads.
+ * Image uploads: validation by magic bytes, SVG sanitisation, pictures made as small as a card needs (raster.ts),
+ * storage in data/uploads.
  */
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { PicturesBusy, rasterKind, shrinkPicture, UnusablePicture, type PictureUse } from "../generator/raster";
 import { looksMalicious, sanitizeSvg, decodeEntities } from "../generator/sanitize";
+import { drawingFor } from "../generator/svg-pixels";
 import { readBox } from "../generator/svg-numbers";
 import { mutate, nowIso, readDb, uploadsDir } from "./db";
-import { badRequest } from "./http";
+import { MAX_UPLOAD_BYTES } from "../picture-limits";
+import { badRequest, HttpError } from "./http";
 import { newId } from "./ids";
 import { getObject, putObject, supabaseConfig } from "./supabase";
 
-export const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
 export const UPLOAD_ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
 
 type Kind = { mime: string; ext: string };
 
-export function sniffImage(buf: Uint8Array): Kind | null {
-  const b = buf;
-  if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a) {
-    return { mime: "image/png", ext: "png" };
-  }
-  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return { mime: "image/jpeg", ext: "jpg" };
-  if (
-    b.length >= 12 &&
-    b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
-    b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50
-  ) {
-    return { mime: "image/webp", ext: "webp" };
-  }
+const RASTER = { png: { mime: "image/png", ext: "png" }, jpeg: { mime: "image/jpeg", ext: "jpg" }, webp: { mime: "image/webp", ext: "webp" }, avif: null } as const;
+
+export function sniffImage(b: Uint8Array): Kind | null {
+  const raster = rasterKind(b);
+  if (raster) return RASTER[raster];
   // SVG: text whose first element is <svg (after BOM, xml decl, comments, doctype).
   const head = new TextDecoder("utf-8", { fatal: false }).decode(b.subarray(0, 2048)).replace(/^﻿/, "");
   const stripped = head.replace(/^\s*(<\?xml[\s\S]*?\?>\s*)?(<!--[\s\S]*?-->\s*|<!doctype[^>[]*>\s*)*/i, "");
@@ -64,25 +60,39 @@ export function sanitizeUploadedSvg(text: string): string {
 export async function saveUpload(ownerId: string, file: File): Promise<{ id: string; url: string }> {
   if (file.size > MAX_UPLOAD_BYTES) throw badRequest("file_too_large", "Max 4 MB");
   if (file.size === 0) throw badRequest("empty_file");
-  return saveImageBuffer(ownerId, Buffer.from(await file.arrayBuffer()), file.name);
+  try {
+    const data = Buffer.from(await file.arrayBuffer());
+    return await drawingFor({ who: ownerId }, () => saveImageBuffer(ownerId, data, file.name));
+  } catch (e) {
+    if (e instanceof PicturesBusy) throw new HttpError(503, "pictures_busy", e.message);
+    throw e instanceof UnusablePicture ? badRequest(e.code, e.message) : e;
+  }
 }
 
-/** Validate (magic bytes), sanitise SVG and store an image. Used for user uploads and downloaded site logos. */
-export async function saveImageBuffer(ownerId: string, input: Buffer, name?: string): Promise<{ id: string; url: string }> {
+/** Owner of what is read from websites. Everyone shares those files, so the same picture is stored once. */
+export const SHARED = "system";
+
+/** Validate (magic bytes), sanitise SVG, shrink a raster picture for its `use` and store it. For user uploads and pictures of websites. */
+export async function saveImageBuffer(ownerId: string, input: Buffer, name?: string, use: PictureUse = "any"): Promise<{ id: string; url: string }> {
   if (input.length > MAX_UPLOAD_BYTES) throw badRequest("file_too_large", "Max 4 MB");
   if (input.length === 0) throw badRequest("empty_file");
-  let data: Buffer = input;
-  const kind = sniffImage(data);
-  if (!kind) throw badRequest("unsupported_type", "PNG, JPG, WebP or SVG only");
-  if (kind.ext === "svg") data = Buffer.from(sanitizeUploadedSvg(data.toString("utf8")), "utf8");
-  const id = newId();
+  const given = sniffImage(input);
+  if (!given) throw badRequest("unsupported_type", "PNG, JPG, WebP or SVG only");
+  const data = given.ext === "svg" ? Buffer.from(sanitizeUploadedSvg(input.toString("utf8")), "utf8") : await shrinkPicture(input, use);
+  const kind = given.ext === "svg" ? given : sniffImage(data)!;
+  // The same site under another address (?x=1, ?x=2) brings the same pictures.
+  const hash = ownerId === SHARED ? createHash("sha256").update(data).digest("hex") : undefined;
+  const same = hash ? (await readDb()).uploads.find((u) => u.hash === hash && u.ownerId === SHARED) : undefined;
+  if (same && (await readUpload(same.id))) return { id: same.id, url: `/api/files/${same.id}` };
+  // The record is there but its file is lost: written again under its id, it also comes back on the cards that show it.
+  const id = same?.id ?? newId();
   const cfg = supabaseConfig();
   if (cfg) await putObject(cfg, `${id}.${kind.ext}`, data, kind.mime);
   else {
     await fs.mkdir(uploadsDir(), { recursive: true });
     await fs.writeFile(path.join(uploadsDir(), `${id}.${kind.ext}`), data);
   }
-  await mutate((db) => {
+  if (!same) await mutate((db) => {
     db.uploads.push({
       id,
       ownerId,
@@ -91,6 +101,7 @@ export async function saveImageBuffer(ownerId: string, input: Buffer, name?: str
       size: data.length,
       originalName: name ? name.slice(0, 200) : undefined,
       createdAt: nowIso(),
+      ...(hash ? { hash } : {}),
     });
   });
   return { id, url: `/api/files/${id}` };

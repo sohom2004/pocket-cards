@@ -6,9 +6,10 @@ import { useEffect, useRef, useState } from "react";
 import { handOffCard } from "@/lib/client/card-handoff";
 import { AnimatePresence, motion } from "motion/react";
 import { FORMATS, type FormatId } from "@/lib/catalog";
-import type { BrandProfile, GenerateRequest, GenerateResponse, Orientation } from "@/lib/types";
+import type { BrandProfile, BrandReading, GenerateRequest, GenerateResponse, Orientation } from "@/lib/types";
 import { api, ApiError, errorMessage } from "@/lib/client/api";
 import { extractDominantColors } from "@/lib/client/color";
+import { backgroundRequest, type BackgroundChoice } from "@/lib/site-background";
 import { useSession, useToast } from "@/components/providers";
 import { Card3D, CardFit } from "@/components/card/Card3D";
 import { BrandPanel } from "@/components/cards/BrandPanel";
@@ -54,11 +55,12 @@ export default function NewCardPage() {
   const [website, setWebsite] = useState("");
   const [description, setDescription] = useState("");
   // brand analysis of the website
-  const [brand, setBrand] = useState<BrandProfile | null>(null);
+  const [brand, setBrand] = useState<BrandReading | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [brandError, setBrandError] = useState<string | null>(null);
   const [analyzedFor, setAnalyzedFor] = useState("");
   const [useSiteLogo, setUseSiteLogo] = useState(true);
+  const [siteBackground, setSiteBackground] = useState<BackgroundChoice>("first");
   // step 2
   const [logo, setLogo] = useState<Upload | null>(null);
   const [reference, setReference] = useState<Upload | null>(null);
@@ -99,13 +101,9 @@ export default function NewCardPage() {
   const assetInput = useRef<HTMLInputElement>(null);
 
   const upload = async (kind: string, file: File): Promise<Upload | null> => {
-    if (file.size > 4 * 1024 * 1024) {
-      toast("Images need to be 4 MB or smaller.", "danger");
-      return null;
-    }
     setUploading(kind);
     try {
-      const { url } = await api.uploads.create(file);
+      const { url } = await api.uploads.create(file, kind === "logo" ? "logo" : "photo");
       return { url, name: file.name };
     } catch (e) {
       toast(errorMessage(e), "danger");
@@ -155,6 +153,7 @@ export default function NewCardPage() {
     }
     if (autoCompany && company.trim() === autoCompany) setCompany("");
     setAutoCompany("");
+    setSiteBackground("first");
     setBrand(null);
     setBrandError(null);
   };
@@ -211,6 +210,7 @@ export default function NewCardPage() {
     setError(null);
     setStep(3);
     const useCustom = custom && !!user?.premium;
+    const { preferences: backgroundPreference, ...background } = backgroundRequest(siteBackground, !!brand?.look, brand?.sitePhotoUrl, reference?.url);
     const body: GenerateRequest = {
       mode: useCustom ? "custom" : "standard",
       website: website.trim() || undefined,
@@ -224,7 +224,9 @@ export default function NewCardPage() {
         format: format === "auto" ? undefined : format,
         orientation: orientation === "auto" ? undefined : orientation,
         animated: motionPref === "auto" ? undefined : motionPref === "animated",
+        ...backgroundPreference,
       },
+      ...background,
       customPrompt: useCustom ? customPrompt.trim() : undefined,
       // Only let the server add the site's logo when the user hasn't turned it off or removed it.
       useSiteLogo: useSiteLogo && (!brand?.logoUrl || logo?.url === brand.logoUrl),
@@ -327,7 +329,7 @@ export default function NewCardPage() {
               <h2 id="s1" className="text-[20px] font-semibold">Tell us about your business</h2>
               <p className="text-2 mt-1.5 text-[14.5px] leading-relaxed">Give a website, a description, or both. We read it to choose colours, type and tone.</p>
               <div className="mt-6 flex flex-col gap-5">
-                <Field label="Website" hint="We read its logo, brand colours, fonts and overall look, and design to match.">
+                <Field label="Website" hint="We read its logo, brand colours, fonts and background, and design to match.">
                   <div className="flex gap-2">
                     <input
                       className="input min-w-0 flex-1"
@@ -360,6 +362,8 @@ export default function NewCardPage() {
                       setUseSiteLogo(v);
                       applySiteLogo(brand, v);
                     }}
+                    background={siteBackground}
+                    onBackground={setSiteBackground}
                   />
                 )}
                 <Field label="Description" hint="What you do, who you serve, and the feeling the card should give.">
@@ -384,7 +388,7 @@ export default function NewCardPage() {
               </section>
               <section className="panel p-5 sm:p-7" aria-labelledby="s2b">
                 <h2 id="s2b" className="text-[20px] font-semibold">Brand assets</h2>
-                <p className="text-2 mt-1.5 text-[14.5px]">All optional. PNG, JPG, WebP or SVG up to 4 MB.</p>
+                <p className="text-2 mt-1.5 text-[14.5px]">All optional. PNG, JPG, WebP or SVG. Large photos are made smaller for you.</p>
                 <div className="mt-6 flex flex-col gap-4">
                   <UploadTile label="Logo" hint="Transparent background works best." value={logo} onChange={setLogo} onFile={onLogo} busy={uploading === "logo"} />
                   <UploadTile label="Reference image" hint="A card, photo or moodboard you like. We pick up its colours." value={reference} onChange={(v) => { setReference(v); if (!v) { setColors([]); setColorsFrom(null); } }} onFile={onReference} busy={uploading === "reference"} />

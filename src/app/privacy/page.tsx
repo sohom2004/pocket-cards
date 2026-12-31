@@ -31,7 +31,7 @@ export default function Page() {
       <h2>Services we rely on</h2>
       <ul>
         <li><strong>Hosting and database:</strong> the service runs on Vercel and stores its data with Supabase. They process the data on our behalf and keep routine server logs (such as IP address and time of request).</li>
-        <li><strong>Card generator:</strong> when you ask for designs, the description, website address and details you typed are sent to an AI model provider to produce them. If you give a website, we fetch that public page to read its colours and logo.</li>
+        <li><strong>Card generator:</strong> when you ask for designs, the description, website address and details you typed are sent to an AI model provider to produce them. If you give a website, we fetch that public page to read its colours, logo and background.</li>
         <li><strong>Email:</strong> password-reset emails are sent through an email provider to the address on your account.</li>
       </ul>
 
@@ -44,7 +44,7 @@ export default function Page() {
 
       <h2>Keeping and deleting</h2>
       <p>We keep your data for as long as you have an account. You can delete a card, a note or a published design at any time, and you can delete your whole account in Settings or on the <Link href="/account/delete">delete account</Link> page. Deleting your account removes your profile, cards, uploaded images, holder, notes and published designs straight away, and removes your cards from other people&rsquo;s holders. Copies in our providers&rsquo; routine backups are overwritten on their normal schedule.</p>
-      <p>When you enter a website address to design a card, we may store the logo we find on that site. That copy isn&rsquo;t linked to your account, so it stays when you delete your account.</p>
+      <p>When you enter a website address to design a card, we may store the logo we find on that site, its background picture and the main photo of its first screen. Those copies aren&rsquo;t linked to your account, so they stay when you delete your account.</p>
 
       <h2>Security</h2>
       <p>Connections are encrypted (HTTPS), passwords are stored only as salted hashes, and sign-in cookies cannot be read by scripts. No system is perfectly secure; tell us if you think your account has been accessed by someone else.</p>

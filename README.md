@@ -10,7 +10,7 @@ card holder. Web first; the JSON API is plain enough for a mobile client to reus
   reference image, and pick from three directions. Uses any OpenAI-compatible model, and
   falls back to a built-in offline designer when no key is configured.
 - **Card renderer** — 11 formats (including round, pill, ticket and custom silhouettes),
-  31 background effects (glass, metal, marble, topographic, holographic and more), 8 layouts,
+  32 background effects (glass, metal, marble, topographic, holographic and more), 14 layouts,
   finishes, and pointer-driven 3D tilt with moving light. Cards can be any colour.
 - **Editor** — content, format, layout and type, palette, effect, motion and finish, and
   the back face (QR, logo, text or pattern), with a live 3D preview and autosave.
@@ -55,9 +55,16 @@ heuristic designer. To use a model, copy `.env.example` to `.env.local` and fill
 ```bash
 LLM_BASE_URL=https://integrate.api.nvidia.com/v1   # any OpenAI-compatible Chat Completions endpoint
 LLM_API_KEY=
-LLM_MODEL=minimaxai/minimax-m3.1-flash          # small, cheap models are fine
-LLM_VISION=false                                # true if the model accepts images
+LLM_MODEL=nvidia/nemotron-3-ultra-550b-a55b     # small, cheap models are fine
+LLM_VISION=false                                # true sends reference images to models that accept them
 ```
+
+On NVIDIA's endpoint other free models step in by themselves when this one is slow or fails;
+`LLM_FALLBACK_MODELS` in `.env.example` changes that.
+
+**Still on `minimaxai/minimax-m3.1-flash` or `z-ai/glm-5.3-flash`?** Change `LLM_MODEL` in the host's settings: in December 2026
+neither answered on the free endpoint. The app tries `LLM_MODEL` first whatever it is, so somebody waits 6 seconds
+(20 for a custom shape or a photo) for it every few minutes. The server log shows it as `[ai] model=… outcome=…`.
 
 This one provider and key are shared by every user: there is no per-user key, and the key
 never leaves the server. When hosting (Render, Vercel, Fly…), set the same variables in the

@@ -1,11 +1,30 @@
-import { useId, type CSSProperties, type ReactNode } from "react";
+/**
+ * Draws a card's two sides from its spec. Sizes and line breaks come from the plan in fit.ts;
+ * older saved cards are drawn by FrontLegacy.tsx.
+ *
+ * Contents (line):
+ *    72  Zones and masks
+ *   131  CardRenderer: card body, layers, clip
+ *   250  Front: text, contacts, logo
+ *   420  Front: layouts
+ *   748  GiantMark
+ *   780  Back
+ */
+import { Fragment, useId, type CSSProperties, type ReactNode } from "react";
 import { getFont, getTypography } from "@/lib/catalog";
 import type { CardSpec } from "@/lib/types";
-import { isDark, mix, readableOn, rgba } from "@/lib/client/color";
+import { contrast, isDark, isNeutral, mix, rgba } from "@/lib/client/color";
 import { EffectLayers } from "./effects";
+import { scopeIds } from "@/lib/scope-ids";
+import { breakParts, emblemRatio, isMeasured, logoMark, MIN_NAME_MM, MIN_ROLE_MM, MIN_TEXT_MM, MARQUEE, monogram, planFront, stripUrl, textWidth, type Box, type FrontPlan, type Rect, type Tier } from "./fit";
+import { FrontLegacy } from "./FrontLegacy";
+import { discInk, giantInk, graphicInks, onAccentInk, panelInks, secondInk, wordInk, wordmarkFace, type WordmarkFace } from "./inks";
+import { Motif } from "./motifs";
+import { MotionLayer } from "./motion/MotionLayer";
+import { foilOnPicture, markGlow, onPhoto, PhotoShade, wordPalette } from "./PhotoShade";
+import { giantBox, placeFront } from "./place";
 import { cardGeometry, seeded, type CardGeometry } from "./shape";
 import { customShapeBox } from "@/lib/custom-shape";
-import { scopeIds } from "@/lib/scope-ids";
 
 export interface CardRendererProps {
   spec: CardSpec;
@@ -35,11 +54,9 @@ const GLARE: Record<string, number> = {
   matte: 0.28, gloss: 0.95, foil: 0.6, emboss: 0.42, "glass-edge": 0.72, "soft-touch": 0.12, "spot-gloss": 0.2, chamfer: 0.62,
 };
 
-type Tier = "tiny" | "compact" | "regular";
+export const mm = (v: number) => `calc(var(--mm) * ${Math.round(v * 100) / 100})`;
 
-const mm = (v: number) => `calc(var(--mm) * ${Math.round(v * 100) / 100})`;
-
-function initials(name: string, company?: string) {
+export function initials(name: string, company?: string) {
   const src = (name || company || "").trim();
   const parts = src.split(/\s+/).filter(Boolean);
   if (parts.length === 0) return "";
@@ -61,11 +78,26 @@ const TEXT_ZONES: Record<string, Array<[number, number, number, number]>> = {
   classic: [[3, 3, 74, 94]],
   monogram: [[3, 5, 56, 90]],
   corner: [[3, 3, 64, 40], [40, 62, 57, 35]],
+  band: [[3, 3, 80, 94]],
+  frame: [[10, 8, 80, 84]],
+  ledger: [[3, 3, 94, 94]],
+  headline: [[3, 3, 94, 94]],
+  figure: [[3, 3, 62, 94]],
+  marquee: [[3, 3, 94, 94]],
 };
 const PORTRAIT_ZONES: Array<[number, number, number, number]> = [[6, 26, 88, 71], [6, 3, 50, 22]];
 
-function artMask(layout: string, portrait: boolean): string {
-  const zones = portrait ? PORTRAIT_ZONES : TEXT_ZONES[layout] ?? [[8, 10, 84, 80]];
+/** Layouts whose text all starts at the left edge: a pattern begins where the longest line ends. */
+const LEFT_ALIGNED = new Set(["classic", "sidebar", "band"]);
+
+function artMask(layout: string, portrait: boolean, reach?: number): string {
+  let zones = portrait ? PORTRAIT_ZONES : TEXT_ZONES[layout] ?? [[8, 10, 84, 80]];
+  if (reach && !portrait) {
+    const w = Math.max(50, Math.min(100, reach));
+    if (LEFT_ALIGNED.has(layout)) zones = [[0, 0, w, 100]];
+    else if (layout === "stacked") zones = [[0, 30, w, 70], [0, 0, 100, 42]];
+    else if (layout === "headline") zones = [[0, 0, 100, 100]];
+  }
   // Alpha mask: artwork visible around the edges, gone behind text, with a wide soft falloff so
   // nothing reads as a cut-out block.
   const rects = zones.map(([x, y, w, h]) => `<rect x='${x}' y='${y}' width='${w}' height='${h}' rx='8' fill='black'/>`).join("");
@@ -73,25 +105,17 @@ function artMask(layout: string, portrait: boolean): string {
   return `url("data:image/svg+xml,${svg.replace(/"/g, "'").replace(/</g, "%3C").replace(/>/g, "%3E")}")`;
 }
 
-const stripUrl = (u: string) => u.replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/$/, "");
-
-function contactLines(spec: CardSpec): string[] {
-  const c = spec.content;
-  const out: string[] = [];
-  const seen = new Set<string>();
-  // The same URL often arrives as both the website and a social link: show it once.
-  const add = (line: string | undefined, key = line) => {
-    const k = (key ?? "").trim().toLowerCase();
-    if (!line?.trim() || !k || seen.has(k)) return;
-    seen.add(k);
-    out.push(line.trim());
-  };
-  add(c.email);
-  add(c.phone);
-  if (c.website) add(stripUrl(c.website), stripUrl(c.website));
-  for (const s of c.socials ?? []) if (s.url) add(s.label || stripUrl(s.url), stripUrl(s.url));
-  add(c.address);
-  return out;
+/** How far across the card (in %) left-aligned text runs, so a pattern can stop short of it. */
+function textReach(spec: CardSpec, geo: CardGeometry): number {
+  const plan = planFront(spec, geo), { area } = plan;
+  const font = getTypography(spec.typography);
+  const widest = Math.max(
+    textWidth(spec.content.name, { font: font.display, size: plan.name }),
+    plan.lead ? textWidth(plan.lead.text, { font: font.body, size: plan.lead.size }) : 0,
+    ...plan.contacts.map((t) => textWidth(t, { font: font.body, size: plan.contactSize })),
+    ...plan.role.map((t) => textWidth(t, { font: font.body, size: plan.roleSize, upper: font.uppercaseLabels, tracking: 0.14 })),
+  );
+  return (((area.card?.x ?? 0) + plan.padX + Math.min(widest, area.wMm - plan.padX * 2)) / geo.wMm) * 100 + 5;
 }
 
 /** Rough position of the logo / monogram for a layout, in % — where the "halo" effect pools its light. */
@@ -107,7 +131,8 @@ function haloAnchor(layout: string, portrait: boolean) {
 export function CardRenderer({ spec, slug, interactive = false, side = "front", still = false, bleedMm = 0, shadow = true, className = "", style }: CardRendererProps) {
   const uid = `pc${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const geo = cardGeometry(spec);
-  const p = spec.palette;
+  const p = wordPalette(spec);
+  const worded = p === spec.palette ? spec : { ...spec, palette: p };
   const typo = getTypography(spec.typography);
   const displayFont = getFont(typo.display);
   const bodyFont = getFont(typo.body);
@@ -116,8 +141,10 @@ export function CardRenderer({ spec, slug, interactive = false, side = "front", 
   const totalW = geo.wMm + bleed * 2;
   const totalH = geo.hMm + bleed * 2;
   const clipped = bleed === 0;
-  const layout = geo.shape === "circle" && ["classic", "corner", "stacked", "split", "sidebar", "monogram"].includes(spec.layout) ? "centered" : spec.layout;
+  const layout = geo.shape === "custom" && isMeasured(spec) ? planFront(spec, geo).layout : geo.shape === "circle" && !["centered", "badge"].includes(spec.layout) ? "centered" : spec.layout;
   const anchor = haloAnchor(layout, geo.portrait);
+  // Cards made since gradients carry their own colours (an empty list means "the palette's").
+  const measured = isMeasured(spec);
 
   const faceStyle = {
     "--c-bg": p.background,
@@ -126,6 +153,7 @@ export function CardRenderer({ spec, slug, interactive = false, side = "front", 
     "--c-muted": p.muted,
     "--c-accent": p.accent,
     "--c-accent2": p.accent2 ?? mix(p.accent, p.background, 0.5),
+    ...foilOnPicture(spec),
     "--pc-wmm": totalW,
     "--pc-bleed": bleed,
     "--pc-glare": GLARE[spec.finish] ?? 0.5,
@@ -166,7 +194,9 @@ export function CardRenderer({ spec, slug, interactive = false, side = "front", 
       )}
       <div className={faceClass} style={faceStyle}>
         <div className="pc-layer pc-bg">
-          <EffectLayers spec={spec} geo={geo} uid={`${uid}${side}`} anchor={side === "front" ? anchor : { x: 50, y: 50 }} />
+          <EffectLayers spec={spec} geo={geo} uid={`${uid}${side}`} anchor={side === "front" ? anchor : { x: 50, y: 50 }} textMask={measured ? artMask(side === "front" ? layout : "centered", geo.portrait, side === "front" ? textReach(spec, geo) : undefined) : undefined} />
+          {spec.background.motion && <MotionLayer spec={spec} side={side} wMm={geo.wMm} hMm={geo.hMm} layout={layout} still={still} />}
+          <PhotoShade spec={spec} geo={geo} side={side} uid={`${uid}${side}`} />
         </div>
 
         {anim === "breathe" && <div className="pc-layer pc-breathe" />}
@@ -179,7 +209,7 @@ export function CardRenderer({ spec, slug, interactive = false, side = "front", 
         {spec.finish === "soft-touch" && <div className="pc-layer pc-soft-touch" />}
 
         <div className="pc-trim">
-          <div className="pc-content">{side === "front" ? <Front spec={spec} geo={geo} layout={layout} /> : <Back spec={spec} geo={geo} slug={slug} />}</div>
+          <div className="pc-content">{side === "front" ? measured ? <Front spec={worded} geo={geo} /> : <FrontLegacy spec={worded} geo={geo} layout={layout} /> : <Back spec={worded} geo={geo} slug={slug} />}</div>
         </div>
 
         {spec.finish === "gloss" && <div className="pc-layer pc-gloss" />}
@@ -223,17 +253,17 @@ export function CardRenderer({ spec, slug, interactive = false, side = "front", 
 interface FrontCtx {
   c: CardSpec["content"];
   p: CardSpec["palette"];
-  /** Type scale relative to a 54 mm card. */
+  /** Sizes, line breaks and which lines are shown (see fit.ts). */
+  plan: FrontPlan;
   s: number;
   tier: Tier;
-  lines: string[];
-  maxLines: number;
-  role: string;
-  ini: string;
-  /** Shrink factor that keeps a long name on the card at a given em size. */
-  fit: (emSize: number) => number;
   /** Strength (0–1) of the "halo" effect's ring, or null when the card uses another effect. */
   halo: number | null;
+  face: WordmarkFace;
+  /** Colour of the second line of a two-line headline, or null when it is the same as the first. */
+  second: string | null;
+  /** Contact lines are a little transparent, where the text colour has contrast to spare: not on a full colour or a photo. */
+  soft: boolean;
 }
 
 /**
@@ -264,125 +294,155 @@ function HaloSlot({ x, r, color, children, style }: { x: FrontCtx; r: number; co
   );
 }
 
-function Name({ x, size = 1.9, style }: { x: FrontCtx; size?: number; style?: CSSProperties }) {
+/** Text that may only wrap at spaces and after the punctuation of an email or web address. */
+function Breakable({ text }: { text: string }) {
+  const parts = breakParts(text);
+  return <>{parts.map((t, i) => <Fragment key={i}>{t}{i < parts.length - 1 && <wbr />}</Fragment>)}</>;
+}
+
+/** Foil and gloss are painted only inside the text box: make it taller than the line, so tails of g, y and S are not cut. */
+const GLYPH_ROOM: CSSProperties = { paddingBlock: "0.2em", marginBlock: "-0.2em" };
+
+function Name({ x, style }: { x: FrontCtx; style?: CSSProperties }) {
   return (
-    <div className="pc-name pc-foil" style={{ fontSize: `${size * x.fit(size)}em`, ...style }}>
-      {x.c.name}
+    <div className="pc-name pc-foil" style={{ fontSize: mm(x.plan.name), textWrap: "balance", ...GLYPH_ROOM, ...style }}>
+      {x.plan.nameLines ? x.plan.nameLines.map((l, i) => <div key={i} style={{ whiteSpace: "nowrap", color: i && x.second ? x.second : undefined }}>{l}</div>) : x.c.name}
     </div>
   );
 }
 
 function Role({ x, style }: { x: FrontCtx; style?: CSSProperties }) {
-  if (!x.role) return null;
+  if (!x.plan.role.length) return null;
   return (
-    <div className="pc-body pc-label pc-emboss" style={{ color: x.p.muted, marginTop: "0.5em", fontSize: "0.98em", overflowWrap: "anywhere", ...style }}>
-      {x.role}
+    <div className="pc-body pc-label pc-emboss" style={{ color: x.p.muted, marginTop: mm(1.18 * x.s), fontSize: mm(x.plan.roleSize), overflowWrap: "anywhere", textWrap: "balance", ...style }}>
+      {x.plan.role.map((r, i) => <div key={i}>{r}</div>)}
     </div>
   );
 }
 
 function Tagline({ x, style }: { x: FrontCtx; style?: CSSProperties }) {
-  if (!x.c.tagline || x.tier !== "regular") return null;
+  if (!x.plan.showTagline) return null;
   return (
-    <div className="pc-body" style={{ color: x.p.muted, fontSize: "0.92em", fontStyle: "italic", opacity: 0.9, marginTop: "0.7em", ...style }}>
+    <div className="pc-body" style={{ color: x.p.muted, fontSize: mm(x.plan.contactSize), marginTop: "0.7em", textWrap: "balance", ...style }}>
       {x.c.tagline}
     </div>
   );
 }
 
-function Contacts({ x, max, align = "left", inline = false, style }: { x: FrontCtx; max?: number; align?: "left" | "right" | "center"; inline?: boolean; style?: CSSProperties }) {
-  const shown = x.lines.slice(0, max ?? x.maxLines);
+function Contacts({ x, align = "left", inline = false, style }: { x: FrontCtx; align?: "left" | "right" | "center"; inline?: boolean; style?: CSSProperties }) {
+  const { contacts: shown, lead } = x.plan;
   if (shown.length === 0) return null;
+  const { soft } = x;
+  const line: CSSProperties = { overflowWrap: "anywhere", maxWidth: "100%", textWrap: "balance" };
+  // The number people need in a hurry: larger than everything but the name, on a line of its own.
+  const strong = (l: string): CSSProperties | null => (lead?.text === l ? { fontSize: mm(lead.size), fontWeight: 600, opacity: 1, whiteSpace: "nowrap", ...(inline ? { flexBasis: "100%" } : {}) } : null);
   if (inline)
     return (
-      <div className="pc-body" style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", columnGap: "0.9em", rowGap: "0.25em", fontSize: "0.92em", color: x.p.ink, opacity: 0.88, ...style }}>
-        {shown.map((l, i) => (
-          <span key={i} className="pc-truncate">{l}</span>
-        ))}
+      <div className="pc-body" style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", columnGap: "1.1em", rowGap: "0.25em", fontSize: mm(x.plan.contactSize), color: x.p.ink, opacity: soft ? 0.92 : 1, ...style }}>
+        {shown.map((l, i) => <span key={i} style={{ ...line, ...strong(l) }}><Breakable text={l} /></span>)}
       </div>
     );
   return (
-    <div className="pc-body" style={{ display: "flex", flexDirection: "column", gap: "0.32em", fontSize: "0.92em", textAlign: align, alignItems: align === "right" ? "flex-end" : align === "center" ? "center" : "flex-start", minWidth: 0, maxWidth: "100%", color: x.p.ink, ...style }}>
-      {shown.map((l, i) => (
-        <span key={i} className="pc-truncate" style={{ opacity: i === 0 ? 0.95 : 0.8 }}>{l}</span>
-      ))}
+    <div className="pc-body" style={{ display: "flex", flexDirection: "column", gap: "0.32em", fontSize: mm(x.plan.contactSize), textAlign: align, alignItems: align === "right" ? "flex-end" : align === "center" ? "center" : "flex-start", minWidth: 0, maxWidth: "100%", color: x.p.ink, ...style }}>
+      {shown.map((l, i) => <span key={i} style={{ ...line, opacity: !soft ? 1 : i === 0 ? 0.95 : 0.86, ...strong(l) }}><Breakable text={l} /></span>)}
     </div>
   );
 }
 
-function Logo({ x, h = 8, color, wordmark = true }: { x: FrontCtx; h?: number; color?: string; wordmark?: boolean }) {
-  const { c, p, s } = x;
-  if (c.logoUrl) {
-    // eslint-disable-next-line @next/next/no-img-element
-    const img = <img src={c.logoUrl} alt={c.company ? `${c.company} logo` : "Logo"} style={{ height: mm(h * s), maxWidth: mm(30 * s), objectFit: "contain", objectPosition: "left center", display: "block" }} />;
-    if (x.halo === null) return img;
-    return (
-      <div style={{ position: "relative", zIndex: 0, width: "fit-content" }}>
-        <HaloRing x={x} r={h * s * 0.95} />
-        {img}
-      </div>
-    );
+/**
+ * A logo image at the size the plan gave it, without its empty margins. A one-colour logo is
+ * painted in the text colour where its own colour would not show. `emblem` shows only the symbol
+ * of a logo that also has lettering, `paint` always uses `ink` for a black or white mark.
+ */
+function LogoImage({ x, box, on, ink, center = false, emblem = false, paint = false }: { x: FrontCtx; box: Box; on: string; ink: string; center?: boolean; emblem?: boolean; paint?: boolean }) {
+  const { c } = x;
+  const alt = c.company ? `${c.company} logo` : "Logo";
+  const size: CSSProperties = { width: mm(box.w), height: mm(box.h), flex: "none", position: "relative", overflow: "hidden" };
+  const m = logoMark(c);
+  // eslint-disable-next-line @next/next/no-img-element
+  if (!m) return <img src={c.logoUrl} alt={alt} style={{ ...size, objectFit: "contain", objectPosition: center ? "center" : "left center" }} />;
+  const [bx, by, bw, bh] = (emblem && m.emblem) || m.box;
+  const flat = m.flat || m.mono;
+  // Black and white marks simply follow the text; a brand colour stays while it can be seen.
+  if (flat && (m.flat || paint && isNeutral(flat) || contrast(flat, on) < (isNeutral(flat) ? contrast(ink, on) - 0.5 : 3.2))) {
+    const at = (v: number, len: number) => (len > 0.999 ? "0%" : `${(v / (1 - len)) * 100}%`);
+    const mask = { maskImage: `url(${JSON.stringify(c.logoUrl)})`, maskSize: `${100 / bw}% ${100 / bh}%`, maskPosition: `${at(bx, bw)} ${at(by, bh)}`, maskRepeat: "no-repeat" };
+    return <div role="img" aria-label={alt} style={{ ...size, background: ink, ...mask, WebkitMaskImage: mask.maskImage, WebkitMaskSize: mask.maskSize, WebkitMaskPosition: mask.maskPosition, WebkitMaskRepeat: "no-repeat" }} />;
   }
-  // Halo cards without a logo image wear the ring around a compact monogram; a ring around
-  // a long wordmark would cut through it (the company still reads in the role line).
-  if (x.halo !== null && x.ini) {
-    const r = h * s * 0.66;
+  return (
+    <div style={size}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={c.logoUrl} alt={alt} style={{ position: "absolute", display: "block", maxWidth: "none", width: `${100 / bw}%`, height: `${100 / bh}%`, left: `${(-bx / bw) * 100}%`, top: `${(-by / bh) * 100}%` }} />
+    </div>
+  );
+}
+
+/** The company set in type where there is no logo, in a manner that goes with the typeface. */
+function Wordmark({ x, center }: { x: FrontCtx; center: boolean }) {
+  const { p, plan, face } = x;
+  const text = <span style={{ textWrap: "balance" }}>{plan.wordmark}</span>;
+  const row: CSSProperties = { display: "flex", alignItems: "center", color: p.ink, fontWeight: 600, fontSize: mm(plan.headerSize), textAlign: center ? "center" : "left", lineHeight: 1.25 };
+  switch (face) {
+    // Bookish faces: the firm in its own serif, no ornament.
+    case "serif": return <div className="pc-name pc-emboss" style={{ ...row, fontSize: mm(plan.headerSize * 1.12), letterSpacing: "0.01em" }}>{text}</div>;
+    // Grotesks: plain and tight, the way a company name is set on a letterhead.
+    case "plain": return <div className="pc-body" style={{ ...row, fontWeight: 700 }}>{text}</div>;
+    case "bar": return <div className="pc-body" style={{ ...row, gap: "0.6em" }}><span style={{ width: "0.24em", alignSelf: "stretch", minHeight: "1.1em", background: p.accent, flex: "none" }} />{text}</div>;
+    case "square": return <div className="pc-body" style={{ ...row, gap: "0.6em" }}><span style={{ width: "0.7em", height: "0.7em", background: p.accent, flex: "none" }} />{text}</div>;
+    default: return <div className="pc-body" style={{ ...row, gap: "0.55em" }}><span style={{ width: "0.72em", height: "0.72em", borderRadius: "50%", border: `0.18em solid ${p.accent}`, flex: "none" }} />{text}</div>;
+  }
+}
+
+function Logo({ x, center = false }: { x: FrontCtx; center?: boolean }) {
+  const { c, p, s, plan } = x;
+  // Halo cards wear the ring around the logo or a compact monogram, never around a long wordmark.
+  if (x.halo !== null && (c.logoUrl || plan.initials)) {
+    const r = 4.6 * s;
     return (
       <HaloSlot x={x} r={r}>
-        <Mark x={x} size={r * 0.78} color={color ?? p.ink} style={{ letterSpacing: "0.02em" }} />
+        {c.logoUrl ? <LogoImage x={x} box={{ w: r * 1.3, h: r * 1.3 }} on={p.background} ink={p.ink} center /> : <Mark x={x} size={Math.max(MIN_ROLE_MM, r * 0.78)} color={p.ink} />}
       </HaloSlot>
     );
   }
-  if (!wordmark || !c.company) return null;
+  if (plan.logo && plan.hero !== "logo") return <LogoImage x={x} box={plan.logo} emblem={plan.emblem} on={p.background} ink={p.ink} center={center} />;
+  return plan.wordmark ? <Wordmark x={x} center={center} /> : null;
+}
+
+/** Initials. The box is taller and wider than the letters, so nothing of a glyph falls outside it. */
+function Mark({ x, size, color, className = "", style }: { x: FrontCtx; size: number; color?: string; className?: string; style?: CSSProperties }) {
   return (
-    <div className="pc-body pc-emboss" style={{ display: "flex", alignItems: "center", gap: "0.55em", color: color ?? p.ink, fontWeight: 600, fontSize: "1em", letterSpacing: "0.01em" }}>
-      <span style={{ width: "0.62em", height: "0.62em", borderRadius: "50%", background: p.accent, flex: "none" }} />
-      <span className="pc-truncate">{c.company}</span>
+    <div className={`pc-name ${className}`} style={{ fontSize: mm(size), color: color ?? x.p.accent, lineHeight: 1.3, padding: "0 0.08em", margin: "0 -0.08em", whiteSpace: "nowrap", letterSpacing: "-0.03em", ...style }} aria-hidden>
+      {x.plan.initials}
     </div>
   );
 }
 
-/** Monogram. maxWidth (mm) shrinks it so wide initials never wrap onto two lines. */
-function Mark({ x, size, color, style, maxWidth }: { x: FrontCtx; size: number; color?: string; style?: CSSProperties; maxWidth?: number }) {
-  const fitted = maxWidth ? Math.min(size, maxWidth / Math.max(1, x.ini.length * 0.74)) : size;
+function Front({ spec, geo }: { spec: CardSpec; geo: CardGeometry }) {
+  const plan = planFront(spec, geo), { area } = plan, front = <FrontArea spec={spec} plan={plan} />;
+  if (!area.card) return front;
+  const { panel } = placeFront(spec, geo);
+  const at = (r: Rect): CSSProperties => ({ position: "absolute", left: mm(r.x), top: mm(r.y), width: mm(r.w), height: mm(r.h) });
   return (
-    <div className="pc-name" style={{ fontSize: mm(fitted), color: color ?? x.p.accent, lineHeight: 0.86, whiteSpace: "nowrap", letterSpacing: "-0.03em", ...style }} aria-hidden>
-      {x.ini}
-    </div>
+    <>
+      {panel && <div aria-hidden style={{ ...at(panel), background: spec.palette.accent }} />}
+      <div style={at({ ...area.card, w: area.wMm, h: area.hMm })}>{front}</div>
+    </>
   );
 }
 
-function Front({ spec, geo, layout }: { spec: CardSpec; geo: CardGeometry; layout: string }) {
+function FrontArea({ spec, plan }: { spec: CardSpec; plan: FrontPlan }) {
   const c = spec.content;
   const p = spec.palette;
-  const min = Math.min(geo.wMm, geo.hMm);
-  const tier: Tier = min <= 30 ? "tiny" : min <= 42 ? "compact" : "regular";
-  const s = Math.max(0.6, Math.min(1.08, min / 54));
-  const padX = 5.6 * s + geo.padX;
-  const padY = 5.2 * s + geo.padY;
+  const { tier, s, padX, padY, landscape, layout, area: geo } = plan;
   const pad: CSSProperties = { padding: `${mm(padY)} ${mm(padX)}` };
-  const landscape = geo.wMm >= geo.hMm * 1.15;
-  const lines = contactLines(spec);
-  const maxLines = tier === "tiny" ? 1 : tier === "compact" ? 2 : geo.portrait ? 5 : 4;
-  const role = [c.title, c.company].filter(Boolean).join(" · ");
-  const onAccent = readableOn(p.accent, p.background, p.ink, "#0b0b0d", "#ffffff");
-  const ini = initials(c.name, c.company);
-  // keep long names on the card
-  const availMm = (geo.wMm - padX * 2) * (layout === "split" && landscape ? 0.6 : layout === "sidebar" ? 0.84 : 1);
-  const fit = (emSize: number) => {
-    const longest = Math.max(...(c.name || "").split(/\s+/).map((w) => w.length), 1);
-    const whole = (c.name || "").length;
-    const charMm = emSize * 2.35 * s * 0.56;
-    const oneLine = availMm / Math.max(whole * charMm, 0.01);
-    const perWord = availMm / Math.max(longest * charMm, 0.01);
-    const k = tier === "regular" && !landscape ? Math.min(1, perWord) : Math.min(1, Math.max(oneLine, Math.min(perWord, 0.82)));
-    return Math.max(0.5, k);
-  };
-
+  const onAccent = onAccentInk(p);
   const base: CSSProperties = { fontSize: `${s}em`, width: "100%", height: "100%", position: "relative" };
-
   const halo = spec.background.effect === "halo" ? Math.max(0, Math.min(1, spec.background.intensity ?? 0.6)) : null;
-  const x: FrontCtx = { c, p, s, tier, lines, maxLines, role, ini, fit, halo };
+  // A second colour would need a much stronger shade.
+  const photo = onPhoto(spec);
+  const x: FrontCtx = { c, p, plan, s, tier, halo, face: wordmarkFace(spec.typography, !!c.logoMark), second: photo ? null : secondInk(spec), soft: contrast(p.ink, p.background) >= 7 && !photo };
+  const hasContacts = plan.contacts.length > 0;
+  const hasHeader = (!!plan.logo && plan.hero !== "logo") || !!plan.wordmark || halo !== null;
 
   let body: ReactNode;
 
@@ -390,11 +450,12 @@ function Front({ spec, geo, layout }: { spec: CardSpec; geo: CardGeometry; layou
     case "centered":
       body = (
         <div style={{ ...base, ...pad, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center" }}>
-          {tier !== "tiny" && (c.logoUrl || tier === "regular") && <div style={{ marginBottom: "1.1em" }}><Logo x={x} h={7} /></div>}
-          <Name x={x} size={tier === "tiny" ? 1.7 : 2.15} />
+          {tier !== "tiny" && hasHeader && <div style={{ marginBottom: "1.1em" }}><Logo x={x} center /></div>}
+          <Name x={x} />
           <Role x={x} />
-          {tier !== "tiny" && <div style={{ width: mm(9 * s), height: mm(0.22), background: p.accent, margin: "1em 0 0.9em", opacity: 0.9 }} />}
-          <Contacts x={x} inline max={tier === "tiny" ? 1 : tier === "compact" ? 2 : 3} style={tier === "tiny" ? { marginTop: "0.6em" } : undefined} />
+          <Tagline x={x} />
+          {tier !== "tiny" && (hasContacts || plan.role.length > 0) && <div style={{ width: mm(9 * s), height: mm(0.22), background: p.accent, margin: hasContacts ? "1em 0 0.9em" : "1em 0 0", opacity: 0.9, flex: "none" }} />}
+          <Contacts x={x} inline style={tier === "tiny" ? { marginTop: "0.6em" } : undefined} />
         </div>
       );
       break;
@@ -404,15 +465,16 @@ function Front({ spec, geo, layout }: { spec: CardSpec; geo: CardGeometry; layou
       body = (
         <div style={{ ...base, display: "flex", flexDirection: row ? "row" : "column" }}>
           <div style={{ flex: row ? "0 0 36%" : "0 0 32%", background: p.accent, color: onAccent, display: "flex", alignItems: "center", justifyContent: "center", padding: mm(3 * s), paddingLeft: row ? mm(3 * s + geo.padX * 0.7) : undefined, position: "relative" }}>
+            {plan.hero === "motif" && spec.motif && spec.motif !== "logo" && plan.free && <div style={{ position: "absolute", inset: 0 }}><Motif id={spec.motif} w={plan.free.w} h={plan.free.h} l t {...panelInks(p)} /></div>}
             <div style={{ position: "relative", zIndex: 0 }}>
               <HaloRing x={x} r={Math.min(geo.hMm, geo.wMm) * (row ? 0.25 : 0.15)} color={onAccent} />
-              {c.logoUrl ? <Logo x={{ ...x, halo: null }} h={11} /> : <Mark x={x} size={Math.min(geo.hMm, geo.wMm) * (row ? 0.34 : 0.2)} color={onAccent} maxWidth={row ? geo.wMm * 0.36 - 6 * s - geo.padX * 0.7 - 4 : geo.wMm - 12} />}
+              {plan.hero === "logo" && plan.logo ? <LogoImage x={x} box={plan.logo} emblem={plan.emblem} on={p.accent} ink={onAccent} center /> : plan.hero === "initials" ? <Mark x={x} size={plan.heroSize} color={onAccent} /> : null}
             </div>
           </div>
           <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", justifyContent: "center", padding: `${mm(padY * 0.8)} ${mm(padX)} ${mm(padY * 0.8)} ${mm(row ? 5.5 * s : padX)}` }}>
-            <Name x={x} size={1.7} />
+            <Name x={x} />
             <Role x={x} />
-            {tier !== "tiny" && <Contacts x={x} max={tier === "compact" ? 2 : 3} style={{ marginTop: "1.2em" }} />}
+            <Contacts x={x} style={{ marginTop: mm(2.8 * s) }} />
           </div>
         </div>
       );
@@ -423,10 +485,10 @@ function Front({ spec, geo, layout }: { spec: CardSpec; geo: CardGeometry; layou
       body = (
         <div style={{ ...base, ...pad, display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
           <div>
-            <Name x={x} size={1.55} />
-            {tier !== "tiny" && <Role x={x} />}
+            <Name x={x} />
+            <Role x={x} />
           </div>
-          <Contacts x={x} max={1} align="right" style={{ alignSelf: "flex-end" }} />
+          <Contacts x={x} align="right" style={{ alignSelf: "flex-end" }} />
           {halo !== null && <HaloSlot x={x} r={(tier === "regular" ? 7.5 : 5.5) * s} style={{ position: "absolute", right: mm(padX + 2 * s), top: mm(padY + 2 * s) }} />}
         </div>
       );
@@ -435,33 +497,35 @@ function Front({ spec, geo, layout }: { spec: CardSpec; geo: CardGeometry; layou
     case "stacked":
       body = (
         <div style={{ ...base, ...pad, display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "1.5em" }}>
-            {tier !== "tiny" && <div style={{ minWidth: 0, flex: "0 1 auto" }}><Logo x={x} h={6} /></div>}
-            <Contacts x={x} max={tier === "regular" ? 3 : 1} align={tier === "tiny" ? "left" : "right"} style={{ marginLeft: tier === "tiny" ? 0 : "auto" }} />
+          <div style={{ display: "flex", flexDirection: geo.portrait ? "column" : "row", justifyContent: "space-between", alignItems: "flex-start", gap: mm(3 * s) }}>
+            {tier !== "tiny" && hasHeader && <div style={{ minWidth: 0, flex: "0 1 auto" }}><Logo x={x} /></div>}
+            <Contacts x={x} align={hasHeader && tier !== "tiny" && !geo.portrait ? "right" : "left"} style={{ flex: "none", maxWidth: mm(plan.contactWidth + 0.5) }} />
           </div>
           <div>
-            {tier !== "tiny" && <Role x={x} style={{ marginTop: 0, marginBottom: "0.55em" }} />}
-            <Name x={x} size={tier === "tiny" ? 2 : tier === "compact" ? 2.5 : 3} style={{ lineHeight: 0.96 }} />
+            <Role x={x} style={{ marginTop: 0, marginBottom: mm(1.9 * s) }} />
+            <Name x={x} style={{ lineHeight: 1 }} />
+            <Tagline x={x} />
           </div>
         </div>
       );
       break;
 
     case "monogram": {
-      const wide = ["unbounded", "syne"].includes(getTypography(spec.typography).display) ? 0.72 : 1;
-      const size = (landscape ? Math.min(geo.hMm * 0.8, geo.wMm * 0.3) : Math.min(geo.wMm * 0.5, geo.hMm * 0.36)) * wide;
+      const spot: CSSProperties = landscape ? { right: mm(Math.max(5.2, geo.padX + 4)), top: 0, bottom: 0, display: "flex", alignItems: "center" } : { left: 0, right: 0, top: mm(padY), display: "flex", justifyContent: "center" };
       body = (
         <div style={{ ...base }}>
-          <div className="pc-foil pc-name" aria-hidden style={{ position: "absolute", fontSize: mm(size), lineHeight: 0.8, color: p.accent, opacity: 0.92, ...(landscape ? { right: mm(padX * 0.7), top: "50%", transform: "translateY(-50%)" } : { left: "50%", top: mm(padY), transform: "translateX(-50%)" }), letterSpacing: "-0.05em", zIndex: 0, whiteSpace: "nowrap" }}>
-            <HaloRing x={x} r={size * 0.6} />
-            {ini}
+          <div style={{ position: "absolute", ...spot }}>
+            <div style={{ position: "relative", zIndex: 0 }}>
+              <HaloRing x={x} r={plan.heroSize * 0.6} />
+              {plan.hero === "logo" && plan.logo ? <LogoImage x={x} box={plan.logo} emblem={plan.emblem} on={p.background} ink={p.ink} center /> : <Mark x={x} size={plan.heroSize} className="pc-foil" style={{ filter: markGlow(spec), ...(landscape ? {} : { marginTop: "-0.25em" }) }} />}
+            </div>
           </div>
-          <div style={{ position: "absolute", inset: 0, ...pad, display: "flex", flexDirection: "column", justifyContent: landscape ? "space-between" : "flex-end", maxWidth: landscape ? "54%" : "100%" }}>
-            {landscape && tier !== "tiny" && <Logo x={x} h={6} />}
+          <div style={{ position: "absolute", inset: 0, ...pad, paddingRight: landscape ? 0 : mm(padX), display: "flex", flexDirection: "column", justifyContent: landscape && hasHeader ? "space-between" : landscape ? "center" : "flex-end", width: landscape ? "56%" : "100%" }}>
+            {landscape && hasHeader && tier !== "tiny" && <Logo x={x} />}
             <div>
-              <Name x={x} size={1.5} />
+              <Name x={x} />
               <Role x={x} />
-              {tier !== "tiny" && <Contacts x={x} max={tier === "compact" ? 1 : 3} style={{ marginTop: "1em" }} />}
+              <Contacts x={x} style={{ marginTop: mm(2.35 * s) }} />
             </div>
           </div>
         </div>
@@ -470,30 +534,23 @@ function Front({ spec, geo, layout }: { spec: CardSpec; geo: CardGeometry; layou
     }
 
     case "sidebar": {
-      const strip = 10.5 * s + (geo.shape === "pill" && !geo.portrait ? geo.padX * 0.8 : 0);
-      const vertical = c.website ? stripUrl(c.website) : c.company;
       body = (
         <div style={{ ...base, display: "flex" }}>
-          <div style={{ flex: `0 0 ${mm(strip)}`, background: p.accent, color: onAccent, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "space-between", padding: `${mm(padY * 0.8)} 0`, paddingLeft: geo.shape === "pill" && !geo.portrait ? mm(geo.padX * 0.5) : 0 }}>
+          <div style={{ flex: `0 0 ${mm(plan.panel)}`, background: p.accent, color: onAccent, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: plan.markMid ? "center" : "space-between", padding: `${mm(padY * 0.8)} 0`, paddingLeft: geo.shape === "pill" && !geo.portrait ? mm(geo.padX * 0.5) : 0 }}>
             <HaloSlot x={x} r={halo !== null ? 4.3 * s : 3.25 * s} color={onAccent}>
-              {c.logoUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={c.logoUrl} alt="" style={{ width: mm(6.5 * s * (halo !== null ? 0.8 : 1)), height: mm(6.5 * s * (halo !== null ? 0.8 : 1)), objectFit: "contain" }} />
-              ) : (
-                <Mark x={x} size={(halo !== null ? 3.3 : 4.2) * s} color={onAccent} />
-              )}
+              {plan.hero === "logo" && plan.logo ? <LogoImage x={x} box={plan.logo} emblem={plan.emblem} on={p.accent} ink={onAccent} center /> : plan.hero === "initials" ? <Mark x={x} size={plan.heroSize} color={onAccent} /> : null}
             </HaloSlot>
-            {tier !== "tiny" && vertical && (
-              <div className="pc-body pc-label" style={{ writingMode: "vertical-rl", transform: "rotate(180deg)", fontSize: "0.78em", opacity: 0.85, whiteSpace: "nowrap", overflow: "hidden", maxHeight: "62%" }}>{vertical}</div>
+            {plan.vertical && (
+              <div className="pc-body" style={{ writingMode: "vertical-rl", transform: "rotate(180deg)", fontSize: mm(MIN_TEXT_MM), letterSpacing: "0.02em", whiteSpace: "nowrap" }}>{plan.vertical}</div>
             )}
           </div>
-          <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", justifyContent: "space-between", padding: `${mm(padY)} ${mm(padX)} ${mm(padY)} ${mm(5 * s)}` }}>
+          <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", justifyContent: hasContacts ? "space-between" : "center", padding: `${mm(padY)} ${mm(padX)} ${mm(padY)} ${mm(5 * s)}` }}>
             <div>
-              <Name x={x} size={1.75} />
+              <Name x={x} />
               <Role x={x} />
               <Tagline x={x} />
             </div>
-            <Contacts x={x} max={tier === "tiny" ? 1 : tier === "compact" ? 2 : 3} />
+            <Contacts x={x} />
           </div>
         </div>
       );
@@ -501,25 +558,137 @@ function Front({ spec, geo, layout }: { spec: CardSpec; geo: CardGeometry; layou
     }
 
     case "badge": {
-      const d = tier === "tiny" ? 9 : tier === "compact" ? 12 : landscape ? 15 * s : 22 * s;
+      const d = plan.badge;
+      // Initials sit on the full colour: tinted ones on a tint of the same colour are too faint.
+      const filled = !c.avatarUrl && plan.hero === "initials";
+      const disc = filled ? discInk(p) : p.accent;
       const rowBadge = tier !== "regular" && landscape;
       body = (
         <div style={{ ...base, ...pad, display: "flex", flexDirection: rowBadge ? "row" : "column", alignItems: "center", justifyContent: "center", textAlign: rowBadge ? "left" : "center", gap: rowBadge ? mm(4 * s) : mm(2.6 * s) }}>
           <div style={{ position: "relative", zIndex: 0, flex: "none" }}>
           <HaloRing x={x} r={d / 2 + 1.7} />
-          <div style={{ width: mm(d), height: mm(d), flex: "none", borderRadius: "50%", overflow: "hidden", display: "grid", placeItems: "center", background: rgba(p.accent, 0.14), boxShadow: `0 0 0 ${mm(0.28)} ${p.accent}, 0 0 0 ${mm(1)} ${rgba(p.accent, 0.16)}` }}>
-            {c.avatarUrl || c.logoUrl ? (
+          <div style={{ width: mm(d), height: mm(d), flex: "none", borderRadius: "50%", overflow: "hidden", display: "grid", placeItems: "center", background: filled ? disc : rgba(p.accent, 0.14), boxShadow: `0 0 0 ${mm(0.28)} ${filled ? disc : p.accent}, 0 0 0 ${mm(1)} ${rgba(p.accent, 0.16)}` }}>
+            {c.avatarUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={c.avatarUrl || c.logoUrl} alt="" style={{ width: "100%", height: "100%", objectFit: c.avatarUrl ? "cover" : "contain", padding: c.avatarUrl ? 0 : "16%" }} />
-            ) : (
-              <Mark x={x} size={d * 0.4} />
-            )}
+              <img src={c.avatarUrl} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+            ) : plan.hero === "logo" && plan.logo ? <LogoImage x={x} box={plan.logo} emblem={plan.emblem} on={p.background} ink={p.ink} center /> : <Mark x={x} size={plan.heroSize} color={onAccent} />}
           </div>
           </div>
           <div style={{ minWidth: 0, maxWidth: "100%" }}>
-            <Name x={x} size={1.6} />
+            <Name x={x} />
             <Role x={x} />
-            {tier !== "tiny" && <Contacts x={x} max={tier === "compact" ? 1 : 2} align={rowBadge ? "left" : "center"} style={{ marginTop: "0.8em" }} />}
+            <Contacts x={x} align={rowBadge ? "left" : "center"} style={{ marginTop: mm(1.9 * s) }} />
+          </div>
+        </div>
+      );
+      break;
+    }
+
+    case "band":
+      body = (
+        <div style={{ ...base, display: "flex", flexDirection: "column" }}>
+          <div style={{ flex: 1, minHeight: 0, padding: `${mm(padY)} ${mm(geo.wMm - padX - plan.column)} ${mm(3 * s)} ${mm(padX)}`, display: "flex", flexDirection: "column", justifyContent: hasHeader ? "space-between" : "flex-end" }}>
+            {hasHeader && <Logo x={x} />}
+            <div>
+              <Name x={x} />
+              <Role x={x} />
+              <Tagline x={x} />
+            </div>
+          </div>
+          <div style={{ flex: `0 0 ${mm(plan.panel)}`, background: p.accent, color: onAccent, display: "flex", alignItems: "center", padding: `0 ${mm(padX)}`, paddingBottom: mm(geo.padY * 0.6) }}>
+            <Contacts x={x} inline style={{ color: onAccent, ...(geo.shape === "pill" ? { textAlign: "center" } : { justifyContent: "flex-start" }), flex: 1, opacity: 1 }} />
+          </div>
+        </div>
+      );
+      break;
+
+    case "frame": {
+      const inset = 2.9 * s;
+      const { x: left, y: top, geo: edge } = geo.card ?? { x: 0, y: 0, geo };
+      const k = (len: number) => (len - inset * 20) / len;
+      body = (
+        <div style={{ ...base, ...pad, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: geo.shape === "circle" ? "center" : hasHeader || hasContacts ? "space-between" : "center", gap: geo.shape === "circle" ? mm(3 * s) : undefined, textAlign: "center" }}>
+          <svg viewBox={`0 0 ${edge.W} ${edge.H}`} preserveAspectRatio="none" aria-hidden style={{ position: "absolute", ...(geo.card ? { left: mm(-left), top: mm(-top), width: mm(edge.wMm), height: mm(edge.hMm) } : { inset: 0, width: "100%", height: "100%" }) }}>
+            {[k, (len: number) => k(len) - 16 / len].map((z, i) => (
+              <path key={i} d={edge.path} fill="none" stroke={p.accent} strokeWidth={i ? 1.2 : 3.2} transform={`translate(${edge.W / 2} ${edge.H / 2}) scale(${z(edge.W)} ${z(edge.H)}) translate(${-edge.W / 2} ${-edge.H / 2})`} />
+            ))}
+          </svg>
+          {hasHeader ? <Logo x={x} center /> : hasContacts && <span />}
+          <div style={{ position: "relative" }}>
+            <Name x={x} />
+            <Role x={x} />
+            <Tagline x={x} />
+          </div>
+          <Contacts x={x} inline style={{ position: "relative" }} />
+        </div>
+      );
+      break;
+    }
+
+    case "ledger":
+      // Everything hangs on the rule: the name stands on it, title and details hang from it in two columns.
+      body = (
+        <div style={{ ...base, ...pad, display: "flex", flexDirection: "column", justifyContent: hasHeader ? "space-between" : "center" }}>
+          {hasHeader && <Logo x={x} />}
+          <div>
+            <Name x={x} style={{ lineHeight: 1 }} />
+            <div style={{ height: mm(0.4), background: p.accent, margin: `${mm(2 * s)} 0`, flex: "none" }} />
+            <div style={{ display: "flex", flexDirection: landscape ? "row" : "column", justifyContent: "space-between", alignItems: "flex-start", gap: mm((landscape ? 4 : 2) * s) }}>
+              <div style={{ minWidth: 0, flex: "1 1 0" }}><Role x={x} style={{ marginTop: 0, textWrap: "wrap" }} /></div>
+              <Contacts x={x} style={{ flex: "none", width: mm(plan.contactWidth), maxWidth: undefined }} />
+            </div>
+          </div>
+        </div>
+      );
+      break;
+
+    case "marquee":
+      body = (
+        <div style={{ ...base }}>
+          <div style={{ position: "absolute", left: mm(padX), right: mm(padX), top: mm(padY), height: mm(geo.hMm - padY - (plan.word?.size ?? 0) * MARQUEE.shown - 3.4), display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
+            <div>
+              <Name x={x} style={{ lineHeight: 1 }} />
+              <Role x={x} />
+            </div>
+            <Contacts x={x} />
+          </div>
+          {plan.word && (
+            <svg className="pc-name" viewBox={`0 0 ${geo.wMm} ${geo.hMm}`} aria-hidden style={{ position: "absolute", inset: 0, width: "100%", height: "100%", lineHeight: 1 }}>
+              <text x={geo.wMm / 2} y={geo.hMm + plan.word.size * MARQUEE.cut} textAnchor="middle" fontSize={plan.word.size} letterSpacing="-0.03em" fill={wordInk(p)}>{plan.word.text}</text>
+            </svg>
+          )}
+        </div>
+      );
+      break;
+
+    case "headline":
+      body = (
+        <div style={{ ...base, ...pad, display: "flex", flexDirection: "column", justifyContent: hasContacts || plan.role.length || hasHeader ? "space-between" : "center" }}>
+          <Name x={x} style={{ lineHeight: 0.98, marginLeft: "-0.04em" }} />
+          <div style={{ display: "flex", flexDirection: landscape ? "row" : "column", justifyContent: "space-between", alignItems: landscape ? "flex-end" : "flex-start", gap: mm((landscape ? 3 : 2.4) * s), ...(landscape && hasContacts && !plan.logo ? { borderTop: `${mm(0.35)} solid ${p.accent}`, paddingTop: mm(2 * s) } : {}) }}>
+            <div style={{ minWidth: 0, flex: landscape ? "0 1 42%" : "none" }}>
+              {hasHeader && <Logo x={x} />}
+              <Role x={x} style={hasHeader ? undefined : { marginTop: 0 }} />
+            </div>
+            <Contacts x={x} align={landscape ? "right" : "left"} style={{ flex: "none", maxWidth: mm(plan.contactWidth + 0.5) }} />
+          </div>
+        </div>
+      );
+      break;
+
+    case "figure": {
+      // One line of alignment for all text; the drawing has the rest of the card.
+      const place: CSSProperties = landscape ? { top: 0, bottom: 0, width: mm(plan.column), [spec.motifSide === "left" ? "right" : "left"]: mm(padX) } : { left: mm(padX), right: mm(padX), bottom: 0, height: mm(geo.hMm * 0.54) };
+      body = (
+        <div style={{ ...base }}>
+          <div style={{ position: "absolute", ...place, paddingTop: landscape ? mm(padY) : 0, paddingBottom: mm(padY), display: "flex", flexDirection: "column", justifyContent: hasHeader || hasContacts ? "space-between" : "center" }}>
+            {hasHeader && <Logo x={x} />}
+            <div>
+              <Name x={x} style={{ lineHeight: 1 }} />
+              <Role x={x} />
+              {hasHeader && <Contacts x={x} style={{ marginTop: mm(3 * s) }} />}
+            </div>
+            {!hasHeader && <Contacts x={x} />}
           </div>
         </div>
       );
@@ -531,29 +700,29 @@ function Front({ spec, geo, layout }: { spec: CardSpec; geo: CardGeometry; layou
       const row = tier !== "regular" && landscape;
       body = row ? (
         <div style={{ ...base, ...pad, display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: mm(4) }}>
-          <div style={{ minWidth: 0, alignSelf: "stretch", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
-            {tier !== "tiny" ? <Logo x={x} h={5} /> : <span />}
+          <div style={{ minWidth: 0, flex: "1 1 auto", alignSelf: "stretch", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
+            {tier !== "tiny" ? <Logo x={x} /> : <span />}
             <div>
-              <Name x={x} size={1.6} />
+              <Name x={x} />
               <Role x={x} />
             </div>
           </div>
-          <Contacts x={x} align="right" max={tier === "tiny" ? 1 : 3} style={{ flex: "0 1 46%" }} />
+          <Contacts x={x} align="right" style={{ flex: "none", maxWidth: mm(plan.contactWidth) }} />
         </div>
       ) : (
-        <div style={{ ...base, ...pad, display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
+        <div style={{ ...base, ...pad, display: "flex", flexDirection: "column", justifyContent: hasContacts || !hasHeader ? "space-between" : "flex-start" }}>
           <div>
-            <Logo x={x} h={7} />
-            <div style={{ marginTop: c.logoUrl || c.company ? mm(4.2 * s) : 0 }}>
-              <Name x={x} size={1.9} />
+            <Logo x={x} />
+            <div style={{ marginTop: hasHeader ? mm(4.2 * s) : 0 }}>
+              <Name x={x} />
               <Role x={x} />
               {!landscape && <Tagline x={x} />}
             </div>
           </div>
           <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: mm(4) }}>
-            <Contacts x={x} max={geo.portrait ? 4 : 3} />
-            {landscape && c.tagline && (
-              <div className="pc-body" style={{ color: p.muted, fontSize: "0.86em", fontStyle: "italic", textAlign: "right", maxWidth: "44%" }}>{c.tagline}</div>
+            <Contacts x={x} style={{ flex: "none" }} />
+            {landscape && plan.showTagline && (
+              <div className="pc-body" style={{ color: p.muted, fontSize: mm(plan.contactSize), textAlign: "right", maxWidth: "44%", textWrap: "balance" }}>{c.tagline}</div>
             )}
           </div>
         </div>
@@ -561,7 +730,51 @@ function Front({ spec, geo, layout }: { spec: CardSpec; geo: CardGeometry; layou
     }
   }
 
-  return body;
+  // The trade's graphic, or the logo's symbol cropped large, in the part of the card the text leaves empty.
+  const { free } = plan;
+  if (!free || !spec.motif || layout === "split") return body;
+  const mirror = layout === "figure" && landscape && spec.motifSide === "left";
+  return (
+    <>
+      <div aria-hidden style={{ position: "absolute", left: mm(free.x), top: mm(free.y), width: mm(free.w), height: mm(free.h), overflow: "hidden" }}>
+        {spec.motif === "logo" ? <GiantMark x={x} free={free} mirror={mirror} /> : <Motif id={spec.motif} w={free.w} h={free.h} l={layout === "figure" && !landscape} t={free.y === 0} mirror={mirror} {...graphicInks(p)} />}
+      </div>
+      {body}
+    </>
+  );
+}
+
+/** The logo's symbol larger than its space, so that two card edges crop a good part of it and the text side none. */
+function GiantMark({ x, free, mirror }: { x: FrontCtx; free: Rect; mirror: boolean }) {
+  const { p } = x;
+  const id = `mark${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
+  const m = logoMark(x.c);
+  const ratio = m && emblemRatio(m);
+  if (!m || !ratio) return null;
+  const box = giantBox(m, ratio, free, mirror);
+  // A one-colour mark is pressed into the card's own colour; others keep theirs.
+  const tone = giantInk(p);
+  // Few pixels enlarged this much show soft steps: blend them, then cut the edge sharp again.
+  const redraw = m.mono && m.pixels && m.pixels < 300 ? m.pixels : null;
+  return (
+    <div style={{ position: "absolute", left: mm(box.x - free.x), top: mm(box.y - free.y), filter: redraw || m.shadow ? `url(#${id})` : undefined }}>
+      {!redraw && m.shadow && (
+        <svg width="0" height="0" style={{ position: "absolute" }} aria-hidden>
+          {/* A shadow drawn into the logo looks like dirt at this size: only what is nearly solid stays. */}
+          <filter id={id} x="0" y="0" width="1" height="1" colorInterpolationFilters="sRGB"><feComponentTransfer><feFuncA type="linear" slope="2.4" intercept="-1.4" /></feComponentTransfer></filter>
+        </svg>
+      )}
+      {redraw && (
+        <svg width="0" height="0" style={{ position: "absolute" }} aria-hidden>
+          <filter id={id} x="0" y="0" width="1" height="1" primitiveUnits="objectBoundingBox" colorInterpolationFilters="sRGB">
+            <feGaussianBlur stdDeviation={0.75 / redraw} />
+            <feComponentTransfer><feFuncA type="linear" slope="12" intercept="-5.5" /></feComponentTransfer>
+          </filter>
+        </svg>
+      )}
+      <LogoImage x={x} box={box} on={p.background} ink={tone} emblem paint />
+    </div>
+  );
 }
 
 /* ------------------------------- Back ------------------------------ */
@@ -596,7 +809,9 @@ function Back({ spec, geo, slug }: { spec: CardSpec; geo: CardGeometry; slug?: s
   const tiny = min <= 30;
   const landscape = geo.wMm >= geo.hMm * 1.15;
   const wrap: CSSProperties = { fontSize: `${s}em`, width: "100%", height: "100%", display: "flex", flexDirection: tiny && landscape ? "row" : "column", alignItems: "center", justifyContent: "center", textAlign: tiny && landscape ? "left" : "center", gap: mm(tiny ? 3 : 2.6 * s), padding: `${mm(4 * s + geo.padY)} ${mm(5 * s + geo.padX)}` };
-  const ini = initials(c.name, c.company);
+  const measured = isMeasured(spec);
+  const small = (em: number) => (measured ? mm(Math.max(MIN_ROLE_MM, em * 2.35 * s)) : `${em}em`);
+  const ini = measured ? monogram(c.name, c.company) : initials(c.name, c.company);
   const style = spec.back?.style ?? "qr";
 
   if (style === "qr") {
@@ -612,8 +827,8 @@ function Back({ spec, geo, slug }: { spec: CardSpec; geo: CardGeometry; slug?: s
           )}
         </div>
         <div style={{ minWidth: 0 }}>
-          <div className="pc-name pc-foil" style={{ fontSize: "1.15em" }}>{c.name}</div>
-          {(c.website || c.company) && <div className="pc-body pc-label" style={{ color: p.muted, fontSize: "0.82em", marginTop: "0.4em" }}>{c.website ? stripUrl(c.website) : c.company}</div>}
+          <div className="pc-name pc-foil" style={{ fontSize: measured ? mm(Math.max(MIN_NAME_MM, 1.15 * 2.35 * s)) : "1.15em" }}>{c.name}</div>
+          {(c.website || c.company) && <div className="pc-body pc-label" style={{ color: p.muted, fontSize: small(0.82), marginTop: "0.4em" }}>{c.website ? stripUrl(c.website) : c.company}</div>}
         </div>
       </div>
     );
@@ -627,14 +842,14 @@ function Back({ spec, geo, slug }: { spec: CardSpec; geo: CardGeometry; slug?: s
         ) : (
           <div className="pc-name pc-foil" style={{ fontSize: mm(min * 0.34), color: p.accent, lineHeight: 0.9 }}>{ini}</div>
         )}
-        {c.company && !tiny && <div className="pc-body pc-label pc-emboss" style={{ color: p.muted, fontSize: "0.9em" }}>{c.company}</div>}
+        {c.company && !tiny && <div className="pc-body pc-label pc-emboss" style={{ color: p.muted, fontSize: small(0.9) }}>{c.company}</div>}
       </div>
     );
   }
   if (style === "text") {
     return (
       <div style={wrap}>
-        <div className="pc-name pc-foil" style={{ fontSize: tiny ? "1.3em" : "1.7em", lineHeight: 1.15, maxWidth: "88%" }}>{spec.back.text || c.tagline || c.company || c.name}</div>
+        <div className="pc-name pc-foil" style={{ fontSize: measured && tiny ? mm(Math.max(MIN_TEXT_MM, 1.3 * 2.35 * s)) : tiny ? "1.3em" : "1.7em", lineHeight: 1.15, maxWidth: "88%" }}>{spec.back.text || c.tagline || c.company || c.name}</div>
       </div>
     );
   }

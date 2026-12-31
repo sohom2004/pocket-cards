@@ -2,7 +2,7 @@ import { SAMPLE_CONTENT } from "../defaults";
 import type { Card, CardContent, PublishedDesign } from "../types";
 import { mutate, nowIso } from "./db";
 import { forbidden, notFound } from "./http";
-import { uniqueSlug } from "./cards";
+import { uniqueSlug, updateCard } from "./cards";
 import { newId } from "./ids";
 import { toPublishedDesign } from "./queries";
 import { isPremiumSpec } from "./spec";
@@ -25,6 +25,8 @@ export async function publishDesign(
     void _l;
     void _a;
     const spec = structuredClone({ ...card.spec, content: { ...sample, socials: [...sample.socials] } });
+    // The author's way back to their own website's colours is of no use to anyone else.
+    delete spec.siteLook;
     if (spec.back.style === "logo") spec.back = { ...spec.back, style: "qr" };
     const rec = {
       id: newId(),
@@ -45,7 +47,7 @@ export async function publishDesign(
 
 /** Create a card for `user` from a published design, using their primary card's content. */
 export async function applyDesign(user: { id: string; name: string; email: string; premium: boolean }, designId: string): Promise<Card> {
-  return mutate((db) => {
+  const created = await mutate((db) => {
     const design = db.publishedDesigns.find((d) => d.id === designId);
     if (!design) throw notFound();
     if (design.premium && !user.premium) throw forbidden("premium_required");
@@ -70,6 +72,9 @@ export async function applyDesign(user: { id: string; name: string; email: strin
     design.uses += 1;
     return card;
   });
+  // The logo comes from an older card that may never have been measured.
+  const { logoUrl, logoMark } = created.spec.content;
+  return logoUrl && logoMark?.url !== logoUrl ? updateCard(user, created.id, { spec: created.spec }) : created;
 }
 
 export async function deleteDesign(userId: string, id: string): Promise<void> {

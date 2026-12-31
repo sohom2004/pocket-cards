@@ -1,15 +1,33 @@
 "use client";
+/**
+ * The card editor: live preview, form tabs, autosave.
+ *
+ * Contents (line):
+ *    35  Tabs and previews
+ *    81  Form pieces
+ *   135  CardEditor: loading, saving, uploads
+ *   341  CardEditor: tabs
+ */
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { memo, useCallback, useDeferredValue, useEffect, useRef, useState, type ReactNode } from "react";
-import { ANIMATIONS, EFFECTS, FINISHES, FORMATS, LAYOUTS, PALETTES, TYPOGRAPHY, getFont } from "@/lib/catalog";
+import { ANIMATIONS, EFFECTS, FINISHES, FORMATS, PALETTES, TYPOGRAPHY, getFont, type EffectId } from "@/lib/catalog";
 import type { Card, CardContent, CardPalette, CardSpec, SocialLink } from "@/lib/types";
 import { api, errorMessage } from "@/lib/client/api";
+import { coloursBefore, keepColoursBefore } from "@/lib/client/colours-before";
 import { clearHandedOffCard, peekHandedOffCard } from "@/lib/client/card-handoff";
-import { contrast, normalizeHex } from "@/lib/client/color";
+import { contrast, normalizeHex, readPictureTone } from "@/lib/client/color";
 import { useSession, useToast } from "@/components/providers";
+import { BackgroundPreview } from "@/components/card/BackgroundPreview";
 import { Card3D, CardFit } from "@/components/card/Card3D";
+import { setsWordColors } from "@/components/card/PhotoShade";
+import { PrintFace } from "@/components/print/PrintFace";
+import { MOTION_FAMILIES } from "@/lib/motion";
+import { useLogoInk } from "@/lib/client/use-logo-ink";
+import { planPrint } from "@/lib/print-spec";
+import { hiddenByMotion, layoutsFor, showsSiteLook, withEffect, withPalette, withPicture, withSiteLook } from "@/lib/restyle";
+import { backgroundLabel } from "@/lib/site-background";
 import { ConfirmSheet, Field, Segmented, Spinner, Switch } from "@/components/ui";
 import { PublishSheet, ShareSheet } from "./ShareSheet";
 import { IconCheck, IconChevronLeft, IconClose, IconFlip, IconGallery, IconGem, IconPlus, IconPrint, IconShare, IconStar, IconStarFill, IconTrash, IconUpload } from "@/components/icons";
@@ -43,6 +61,20 @@ const Preview = memo(function Preview({ spec, slug, flipped, onFlippedChange }: 
     <CardFit spec={spec} aspect={null} className="h-[min(30dvh,250px)] w-full lg:h-[380px]">
       <Card3D key={`${spec.format}-${spec.orientation}-${spec.animation}`} spec={spec} slug={slug} flipped={flipped} onFlippedChange={onFlippedChange} flipOnClick ambient={false} />
     </CardFit>
+  );
+});
+
+/** The same card as it goes to paper: flat inks, no movement. */
+const PrintPreview = memo(function PrintPreview({ spec, slug, side }: { spec: CardSpec; slug: string; side: "front" | "back" }) {
+  const { moved, omitted } = planPrint(spec, useLogoInk(spec.content.logoUrl));
+  return (
+    <>
+      <CardFit spec={spec} aspect={null} className="h-[min(30dvh,250px)] w-full lg:h-[380px]">
+        <PrintFace spec={spec} slug={slug} side={side} />
+      </CardFit>
+      {moved.length > 0 && <p className="text-3 mt-2 text-center text-[12.5px]">On the back, because the front is full: {moved.join(", ")}</p>}
+      {omitted.length > 0 && <p role="alert" className="text-2 mt-2 text-center text-[12.5px]">Does not fit at a readable size, and will not be printed: {omitted.join(", ")}</p>}
+    </>
   );
 });
 
@@ -83,7 +115,8 @@ function HexField({ label, value, onChange }: { label: string; value: string; on
   }
   const commit = (raw: string) => {
     const hex = normalizeHex(raw, "");
-    if (hex) onChange(hex);
+    // Leaving the field without a new colour is no edit.
+    if (hex && hex !== normalizeHex(value)) onChange(hex);
     else setText(value);
   };
   return (
@@ -112,6 +145,7 @@ export function CardEditor({ id }: { id: string }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("content");
   const [flipped, setFlipped] = useState(false);
+  const [view, setView] = useState<"animated" | "print">("animated");
   const [status, setStatus] = useState<"saved" | "dirty" | "saving" | "error">("saved");
   const [sheet, setSheet] = useState<"share" | "publish" | "delete" | null>(null);
   const [busy, setBusy] = useState(false);
@@ -148,6 +182,9 @@ export function CardEditor({ id }: { id: string }) {
       try {
         const saved = await api.cards.update(id, body);
         if (!pending.current) setCard(saved);
+        // The server measured a new logo; the preview needs that too.
+        const mark = saved.spec.content.logoMark;
+        if (mark) setSpec((cur) => (cur && cur.content.logoUrl === mark.url && cur.content.logoMark?.url !== mark.url ? { ...cur, content: { ...cur.content, logoMark: mark } } : cur));
         setStatus(pending.current ? "dirty" : "saved");
       } catch (e) {
         // Newer edits win; only keep fields that haven't been edited since.
@@ -190,19 +227,30 @@ export function CardEditor({ id }: { id: string }) {
   };
   const onFile = async (file: File) => {
     const target = uploadTarget.current;
-    if (file.size > 4 * 1024 * 1024) return toast("Images need to be 4 MB or smaller.", "danger");
     setUploading(target);
     try {
-      const { url } = await api.uploads.create(file);
-      if (target === "logo") setContent({ logoUrl: url });
+      const [{ url }, tone] = await Promise.all([api.uploads.create(file, target === "logo" ? "logo" : "photo"), target === "background" ? readPictureTone(file) : undefined]);
+      if (target === "logo") setContent({ logoUrl: url, logoMark: undefined });
       else if (target === "avatar") setContent({ avatarUrl: url });
-      else update((s) => ({ ...s, background: { ...s.background, imageUrl: url, imageOpacity: s.background.imageOpacity ?? 0.35 } }));
+      else update((s) => {
+        const next = withPicture(s, url, tone);
+        // A second picture in a row still leads back to the colours from before the first.
+        if (next.palette !== s.palette) keepColoursBefore(id, next.palette, coloursBefore(id, s.palette) ?? s);
+        return next;
+      });
     } catch (e) {
       toast(errorMessage(e), "danger");
     } finally {
       setUploading(null);
     }
   };
+
+  const removePicture = () => update((s) => {
+    const before = coloursBefore(id, s.palette);
+    // The background's own colours were put aside with the palette.
+    const own = before && before.background.effect === s.background.effect ? before.background : s.background;
+    return { ...s, palette: before?.palette ?? s.palette, background: { ...s.background, colors: own.colors, angle: own.angle, texture: own.texture, motion: own.motion, imageUrl: undefined, imageOpacity: undefined, imageTone: undefined, soft: undefined } };
+  });
 
   const togglePrimary = async () => {
     if (!card) return;
@@ -274,9 +322,12 @@ export function CardEditor({ id }: { id: string }) {
         {/* live preview */}
         <div className="editor-preview sticky top-2 z-20 -mx-5 px-5 pb-3 pt-1 sm:mx-0 sm:px-0 lg:top-[104px]">
           <div className="mx-auto w-full max-w-[560px] lg:py-10">
-            <Preview spec={previewSpec ?? spec} slug={card.slug} flipped={flipped} onFlippedChange={setFlipped} />
+            {view === "print"
+              ? <PrintPreview spec={previewSpec ?? spec} slug={card.slug} side={flipped ? "back" : "front"} />
+              : <Preview spec={previewSpec ?? spec} slug={card.slug} flipped={flipped} onFlippedChange={setFlipped} />}
           </div>
-          <div className="mt-3 flex justify-center lg:mt-0">
+          <div className="mt-3 flex flex-wrap justify-center gap-2 lg:mt-0">
+            <Segmented label="Card version" value={view} onChange={setView} options={[{ value: "animated", label: "Animated" }, { value: "print", label: "Print" }]} />
             <Segmented label="Card side" value={flipped ? "back" : "front"} onChange={(v) => setFlipped(v === "back")} options={[{ value: "front", label: "Front" }, { value: "back", label: <span className="inline-flex items-center gap-1.5"><IconFlip size={14} />Back</span> }]} />
           </div>
         </div>
@@ -333,7 +384,7 @@ export function CardEditor({ id }: { id: string }) {
                             <p className="text-[13.5px] font-semibold">{k === "logo" ? "Logo" : "Photo"}</p>
                             <div className="mt-1 flex flex-wrap gap-1.5">
                               <button type="button" className="btn btn-sm !min-h-9 !px-3" onClick={() => pickFile(k)}>{url ? "Replace" : "Upload"}</button>
-                              {url && <button type="button" className="btn btn-sm btn-ghost !min-h-9 !px-2.5" onClick={() => setContent(k === "logo" ? { logoUrl: undefined } : { avatarUrl: undefined })}>Remove</button>}
+                              {url && <button type="button" className="btn btn-sm btn-ghost !min-h-9 !px-2.5" onClick={() => setContent(k === "logo" ? { logoUrl: undefined, logoMark: undefined } : { avatarUrl: undefined })}>Remove</button>}
                             </div>
                           </div>
                         </div>
@@ -374,7 +425,7 @@ export function CardEditor({ id }: { id: string }) {
 
             {tab === "style" && (
               <>
-                <Group title="Layout"><Options label="Layout" value={spec.layout} items={LAYOUTS} onChange={(v) => update((s) => ({ ...s, layout: v }))} /></Group>
+                <Group title="Layout"><Options label="Layout" value={spec.layout} items={layoutsFor(spec)} onChange={(v) => update((s) => ({ ...s, layout: v }))} /></Group>
                 <Group title="Typography">
                   <Options label="Typography" value={spec.typography} items={TYPOGRAPHY} onChange={(v) => update((s) => ({ ...s, typography: v }))} render={(t) => {
                     const def = TYPOGRAPHY.find((x) => x.id === t.id)!;
@@ -386,12 +437,12 @@ export function CardEditor({ id }: { id: string }) {
 
             {tab === "colour" && (
               <>
-                <Group title="Curated palettes">
+                <Group title="Curated palettes" hint={!spec.siteLook ? undefined : showsSiteLook(spec) ? "Other colours replace your website background. You can bring it back under Effect." : "To get your website background back, choose it under Effect."}>
                   <div role="radiogroup" aria-label="Palette" className="grid grid-cols-2 gap-2">
                     {PALETTES.map((p) => {
                       const active = p.background === spec.palette.background && p.accent === spec.palette.accent && p.ink === spec.palette.ink;
                       return (
-                        <button key={p.id} type="button" role="radio" aria-checked={active} className="tile !gap-2.5" onClick={() => update((s) => ({ ...s, palette: { background: p.background, surface: p.surface, ink: p.ink, muted: p.muted, accent: p.accent, accent2: p.accent2 } }))}>
+                        <button key={p.id} type="button" role="radio" aria-checked={active} className="tile !gap-2.5" onClick={() => update((s) => withPalette(s, { background: p.background, surface: p.surface, ink: p.ink, muted: p.muted, accent: p.accent, accent2: p.accent2 }))}>
                           <span className="flex h-8 overflow-hidden rounded-lg border border-white/12" aria-hidden>
                             {[p.background, p.surface, p.accent, p.accent2, p.ink].map((col, i) => <span key={i} className="flex-1" style={{ background: col }} />)}
                           </span>
@@ -403,7 +454,8 @@ export function CardEditor({ id }: { id: string }) {
                 </Group>
                 <Group title="Custom colours" hint="Type a hex value or use the picker.">
                   <div className="grid gap-2 sm:grid-cols-2">
-                    {PALETTE_KEYS.map(({ key, label }) => <HexField key={key} label={label} value={spec.palette[key] ?? spec.palette.accent} onChange={(hex) => update((s) => ({ ...s, palette: { ...s.palette, [key]: hex } }))} />)}
+                    {setsWordColors(spec) && <p className="text-3 text-[12.5px] sm:col-span-2">On a photo the text is white or near-black, so that it can be read. The two text colours show again without the photo.</p>}
+                    {PALETTE_KEYS.map(({ key, label }) => <HexField key={key} label={label} value={spec.palette[key] ?? spec.palette.accent} onChange={(hex) => update((s) => withPalette(s, { [key]: hex }))} />)}
                   </div>
                   {inkContrast < 4.5 && <p className="mt-3 rounded-xl border px-3.5 py-2.5 text-[13px]" role="status" style={{ color: "var(--color-champagne)", background: "rgba(216,195,160,0.08)", borderColor: "rgba(216,195,160,0.25)" }}>Text contrast is {inkContrast.toFixed(1)}:1. Aim for 4.5:1 or more so the card stays readable.</p>}
                 </Group>
@@ -413,18 +465,25 @@ export function CardEditor({ id }: { id: string }) {
             {tab === "effect" && (
               <>
                 <Group title="Background effect">
-                  <Options label="Effect" value={spec.background.effect} items={EFFECTS} onChange={(v) => update((s) => ({ ...s, background: { ...s.background, effect: v } }))} render={(e) => {
+                  <Options<EffectId | "website"> label="Effect" value={showsSiteLook(spec) ? "website" : spec.background.effect} items={spec.siteLook ? [{ id: "website", label: "Website background" }, ...EFFECTS] : EFFECTS} onChange={(v) => update((s) => (v === "website" ? withSiteLook(s) : withEffect(s, v)))} render={(e) => {
+                    if (e.id === "website") return (<><span className="mb-1 block h-10 overflow-hidden rounded-[8px] border border-white/12"><BackgroundPreview look={spec.siteLook!} still /></span><span className="tile-title">{e.label}</span><span className="tile-desc">{backgroundLabel(spec.siteLook!.background)}, with the colours that go with it.</span></>);
                     const def = EFFECTS.find((x) => x.id === e.id)!;
                     return (<><span className="tile-title flex items-center justify-between gap-2">{def.label}{def.animated && <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-champagne)]">Live</span>}</span><span className="tile-desc line-clamp-2">{def.description}</span></>);
                   }} />
                 </Group>
-                <Group title="Intensity">
+                {spec.background.motion && (
+                  <div className="mb-6 flex items-center justify-between gap-4">
+                    <div><p className="text-[14.5px] font-medium">Moving background</p><p className="text-3 text-[12.5px]">{MOTION_FAMILIES[spec.background.motion.family].label}, from your website. The print version stays still.</p></div>
+                    <Switch label="Moving background" checked={!spec.background.motion.off} onChange={(on) => update((s) => ({ ...s, background: { ...s.background, motion: { ...s.background.motion!, off: on ? undefined : true } } }))} />
+                  </div>
+                )}
+                {!hiddenByMotion(spec.background).effect && <Group title="Intensity">
                   <div className="flex items-center gap-4">
                     <input type="range" className="range" min={0} max={1} step={0.01} value={spec.background.intensity} style={{ "--fill": `${spec.background.intensity * 100}%` } as React.CSSProperties} onChange={(e) => update((s) => ({ ...s, background: { ...s.background, intensity: Number(e.target.value) } }))} aria-label="Effect intensity" />
                     <span className="text-2 w-12 flex-none text-right text-[13.5px] tabular-nums">{Math.round(spec.background.intensity * 100)}%</span>
                   </div>
-                </Group>
-                <Group title="Background image" hint={spec.background.effect === "image" ? "Shown full-bleed with a scrim for legibility." : "Blended over the effect as a texture. Choose the Photo / Image effect to show it full-bleed."}>
+                </Group>}
+                <Group title="Background image" hint={hiddenByMotion(spec.background).picture ? "Hidden while the background moves. Uploading a picture stops the movement." : spec.background.effect === "image" ? "Shown full-bleed with a scrim for legibility." : "Blended over the effect as a texture. Choose the Photo / Image effect to show it full-bleed."}>
                   <div className="flex items-center gap-3 rounded-2xl border border-white/8 bg-white/[0.03] p-2.5">
                     <div className="grid h-14 w-20 flex-none place-items-center overflow-hidden rounded-xl border border-white/10 bg-white/5">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -432,10 +491,10 @@ export function CardEditor({ id }: { id: string }) {
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       <button type="button" className="btn btn-sm !min-h-11" onClick={() => pickFile("background")}>{imageUrl ? "Replace" : "Upload Image"}</button>
-                      {imageUrl && <button type="button" className="btn btn-sm btn-ghost !min-h-11" onClick={() => update((s) => ({ ...s, background: { ...s.background, imageUrl: undefined, imageOpacity: undefined } }))}>Remove</button>}
+                      {imageUrl && <button type="button" className="btn btn-sm btn-ghost !min-h-11" onClick={removePicture}>Remove</button>}
                     </div>
                   </div>
-                  {imageUrl && spec.background.effect !== "image" && (
+                  {imageUrl && spec.background.effect !== "image" && !hiddenByMotion(spec.background).pictureOpacity && (
                     <div className="mt-3 flex items-center gap-4">
                       <input type="range" className="range" min={0} max={1} step={0.01} value={spec.background.imageOpacity ?? 0} style={{ "--fill": `${(spec.background.imageOpacity ?? 0) * 100}%` } as React.CSSProperties} onChange={(e) => update((s) => ({ ...s, background: { ...s.background, imageOpacity: Number(e.target.value) } }))} aria-label="Image opacity" />
                       <span className="text-2 w-12 flex-none text-right text-[13.5px] tabular-nums">{Math.round((spec.background.imageOpacity ?? 0) * 100)}%</span>

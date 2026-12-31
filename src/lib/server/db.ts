@@ -44,6 +44,8 @@ export interface UploadRecord {
   size: number;
   originalName?: string;
   createdAt: string;
+  /** SHA-256 of the stored file, for pictures of websites: the same one is not stored twice. */
+  hash?: string;
 }
 
 /** Stored without the denormalised `author`; it's resolved on read. */
